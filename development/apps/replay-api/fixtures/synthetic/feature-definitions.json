@@ -1,0 +1,302 @@
+[
+  {
+    "name": "home_form_ppg_5",
+    "unit": "points_per_match",
+    "display_label": "home form ppg 5",
+    "used_by_component_ids": [
+      "synthetic-wdl_classifier",
+      "synthetic-ou_base",
+      "synthetic-ou_calibrated",
+      "synthetic-home_goals",
+      "synthetic-away_goals"
+    ]
+  },
+  {
+    "name": "home_goals_for_avg_5",
+    "unit": "goals_per_match",
+    "display_label": "home goals for avg 5",
+    "used_by_component_ids": [
+      "synthetic-wdl_classifier",
+      "synthetic-ou_base",
+      "synthetic-ou_calibrated",
+      "synthetic-home_goals",
+      "synthetic-away_goals"
+    ]
+  },
+  {
+    "name": "home_goals_against_avg_5",
+    "unit": "goals_per_match",
+    "display_label": "home goals against avg 5",
+    "used_by_component_ids": [
+      "synthetic-wdl_classifier",
+      "synthetic-ou_base",
+      "synthetic-ou_calibrated",
+      "synthetic-home_goals",
+      "synthetic-away_goals"
+    ]
+  },
+  {
+    "name": "home_venue_ppg_5",
+    "unit": "points_per_match",
+    "display_label": "home venue ppg 5",
+    "used_by_component_ids": [
+      "synthetic-wdl_classifier",
+      "synthetic-ou_base",
+      "synthetic-ou_calibrated",
+      "synthetic-home_goals",
+      "synthetic-away_goals"
+    ]
+  },
+  {
+    "name": "home_venue_goals_for_avg_5",
+    "unit": "goals_per_match",
+    "display_label": "home venue goals for avg 5",
+    "used_by_component_ids": [
+      "synthetic-wdl_classifier",
+      "synthetic-ou_base",
+      "synthetic-ou_calibrated",
+      "synthetic-home_goals",
+      "synthetic-away_goals"
+    ]
+  },
+  {
+    "name": "home_venue_goals_against_avg_5",
+    "unit": "goals_per_match",
+    "display_label": "home venue goals against avg 5",
+    "used_by_component_ids": [
+      "synthetic-wdl_classifier",
+      "synthetic-ou_base",
+      "synthetic-ou_calibrated",
+      "synthetic-home_goals",
+      "synthetic-away_goals"
+    ]
+  },
+  {
+    "name": "home_season_ppg",
+    "unit": "points_per_match",
+    "display_label": "home season ppg",
+    "used_by_component_ids": [
+      "synthetic-wdl_classifier",
+      "synthetic-ou_base",
+      "synthetic-ou_calibrated",
+      "synthetic-home_goals",
+      "synthetic-away_goals"
+    ]
+  },
+  {
+    "name": "home_rest_days_epl",
+    "unit": "days",
+    "display_label": "home rest days epl",
+    "used_by_component_ids": [
+      "synthetic-wdl_classifier",
+      "synthetic-ou_base",
+      "synthetic-ou_calibrated",
+      "synthetic-home_goals",
+      "synthetic-away_goals"
+    ]
+  },
+  {
+    "name": "home_opponent_strength_avg_5",
+    "unit": "points_per_match",
+    "display_label": "home opponent strength avg 5",
+    "used_by_component_ids": [
+      "synthetic-wdl_classifier",
+      "synthetic-ou_base",
+      "synthetic-ou_calibrated",
+      "synthetic-home_goals",
+      "synthetic-away_goals"
+    ]
+  },
+  {
+    "name": "away_form_ppg_5",
+    "unit": "points_per_match",
+    "display_label": "away form ppg 5",
+    "used_by_component_ids": [
+      "synthetic-wdl_classifier",
+      "synthetic-ou_base",
+      "synthetic-ou_calibrated",
+      "synthetic-home_goals",
+      "synthetic-away_goals"
+    ]
+  },
+  {
+    "name": "away_goals_for_avg_5",
+    "unit": "goals_per_match",
+    "display_label": "away goals for avg 5",
+    "used_by_component_ids": [
+      "synthetic-wdl_classifier",
+      "synthetic-ou_base",
+      "synthetic-ou_calibrated",
+      "synthetic-home_goals",
+      "synthetic-away_goals"
+    ]
+  },
+  {
+    "name": "away_goals_against_avg_5",
+    "unit": "goals_per_match",
+    "display_label": "away goals against avg 5",
+    "used_by_component_ids": [
+      "synthetic-wdl_classifier",
+      "synthetic-ou_base",
+      "synthetic-ou_calibrated",
+      "synthetic-home_goals",
+      "synthetic-away_goals"
+    ]
+  },
+  {
+    "name": "away_venue_ppg_5",
+    "unit": "points_per_match",
+    "display_label": "away venue ppg 5",
+    "used_by_component_ids": [
+      "synthetic-wdl_classifier",
+      "synthetic-ou_base",
+      "synthetic-ou_calibrated",
+      "synthetic-home_goals",
+      "synthetic-away_goals"
+    ]
+  },
+  {
+    "name": "away_venue_goals_for_avg_5",
+    "unit": "goals_per_match",
+    "display_label": "away venue goals for avg 5",
+    "used_by_component_ids": [
+      "synthetic-wdl_classifier",
+      "synthetic-ou_base",
+      "synthetic-ou_calibrated",
+      "synthetic-home_goals",
+      "synthetic-away_goals"
+    ]
+  },
+  {
+    "name": "away_venue_goals_against_avg_5",
+    "unit": "goals_per_match",
+    "display_label": "away venue goals against avg 5",
+    "used_by_component_ids": [
+      "synthetic-wdl_classifier",
+      "synthetic-ou_base",
+      "synthetic-ou_calibrated",
+      "synthetic-home_goals",
+      "synthetic-away_goals"
+    ]
+  },
+  {
+    "name": "away_season_ppg",
+    "unit": "points_per_match",
+    "display_label": "away season ppg",
+    "used_by_component_ids": [
+      "synthetic-wdl_classifier",
+      "synthetic-ou_base",
+      "synthetic-ou_calibrated",
+      "synthetic-home_goals",
+      "synthetic-away_goals"
+    ]
+  },
+  {
+    "name": "away_rest_days_epl",
+    "unit": "days",
+    "display_label": "away rest days epl",
+    "used_by_component_ids": [
+      "synthetic-wdl_classifier",
+      "synthetic-ou_base",
+      "synthetic-ou_calibrated",
+      "synthetic-home_goals",
+      "synthetic-away_goals"
+    ]
+  },
+  {
+    "name": "away_opponent_strength_avg_5",
+    "unit": "points_per_match",
+    "display_label": "away opponent strength avg 5",
+    "used_by_component_ids": [
+      "synthetic-wdl_classifier",
+      "synthetic-ou_base",
+      "synthetic-ou_calibrated",
+      "synthetic-home_goals",
+      "synthetic-away_goals"
+    ]
+  },
+  {
+    "name": "form_ppg_diff",
+    "unit": "points_per_match",
+    "display_label": "form ppg diff",
+    "used_by_component_ids": [
+      "synthetic-wdl_classifier",
+      "synthetic-ou_base",
+      "synthetic-ou_calibrated",
+      "synthetic-home_goals",
+      "synthetic-away_goals"
+    ]
+  },
+  {
+    "name": "season_ppg_diff",
+    "unit": "points_per_match",
+    "display_label": "season ppg diff",
+    "used_by_component_ids": [
+      "synthetic-wdl_classifier",
+      "synthetic-ou_base",
+      "synthetic-ou_calibrated",
+      "synthetic-home_goals",
+      "synthetic-away_goals"
+    ]
+  },
+  {
+    "name": "rest_days_epl_diff",
+    "unit": "days",
+    "display_label": "rest days epl diff",
+    "used_by_component_ids": [
+      "synthetic-wdl_classifier",
+      "synthetic-ou_base",
+      "synthetic-ou_calibrated",
+      "synthetic-home_goals",
+      "synthetic-away_goals"
+    ]
+  },
+  {
+    "name": "home_shots_avg_5",
+    "unit": "shots_per_match",
+    "display_label": "home shots avg 5",
+    "used_by_component_ids": [
+      "synthetic-home_goals",
+      "synthetic-away_goals"
+    ]
+  },
+  {
+    "name": "home_shots_on_target_avg_5",
+    "unit": "shots_per_match",
+    "display_label": "home shots on target avg 5",
+    "used_by_component_ids": [
+      "synthetic-home_goals",
+      "synthetic-away_goals"
+    ]
+  },
+  {
+    "name": "home_opponent_adjusted_ppg_5",
+    "unit": "points_per_match",
+    "display_label": "home opponent adjusted ppg 5",
+    "used_by_component_ids": []
+  },
+  {
+    "name": "away_shots_avg_5",
+    "unit": "shots_per_match",
+    "display_label": "away shots avg 5",
+    "used_by_component_ids": [
+      "synthetic-home_goals",
+      "synthetic-away_goals"
+    ]
+  },
+  {
+    "name": "away_shots_on_target_avg_5",
+    "unit": "shots_per_match",
+    "display_label": "away shots on target avg 5",
+    "used_by_component_ids": [
+      "synthetic-home_goals",
+      "synthetic-away_goals"
+    ]
+  },
+  {
+    "name": "away_opponent_adjusted_ppg_5",
+    "unit": "points_per_match",
+    "display_label": "away opponent adjusted ppg 5",
+    "used_by_component_ids": []
+  }
+]

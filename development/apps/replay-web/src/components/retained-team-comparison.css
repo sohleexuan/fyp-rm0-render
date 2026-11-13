@@ -1,0 +1,7 @@
+.retained-team-comparison .table-region { margin-block: 18px; }
+.retained-team-comparison .table-region table { min-width: 760px; }
+.retained-team-comparison tbody th { width: 20%; }
+.retained-team-comparison td { font-variant-numeric: tabular-nums; }
+.retained-team-comparison td p { margin-block: 0 8px; }
+.retained-team-comparison .evidence-times { margin-bottom: 18px; }
+.retained-team-comparison .evidence-times dd { overflow-wrap: anywhere; }

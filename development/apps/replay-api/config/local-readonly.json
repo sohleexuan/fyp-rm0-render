@@ -1,0 +1,58 @@
+{
+  "schema_version": "local-readonly-application-v1",
+  "history_config": ".runtime/fr3-preview-postgres-20261022/connection.json",
+  "schedule_cache": ".runtime/fr3-current-season",
+  "public_predictions": {
+    "a04ea6be-6d53-488f-b00d-8fda45252ccc": {
+      "content_sha256": "319479e10f57de6193e1224f92fe8e3a594d1a283665521ead8e1e4e2aac7ecd",
+      "artifact_sha256": {
+        "wdl": "9f649f2102727bf7ce6d3df7e79df2ea1e580e8c47abc240ac7dc67c87b274a2",
+        "ou": "3b6de29f29c7ec74dbea7c2da5957f9e1b75061738ce0e3ba31c172e387ba7e9",
+        "goals": "e4b7ebc2e69931867a8bc6fefe1a06cf6b881098f2f15d55c1646bc3765ffca7"
+      },
+      "pin_sha256": "3e48378cef2ed33270ecc74949e5c56bdf0fe0de89dd87ef1dcde3df1131ef96"
+    }
+  },
+  "public_forecasts": {
+    "3d5aa4b6-79f0-48fe-90fc-1eae0a9b0618": {
+      "content_sha256": "c770f504c3af2bc82e486381ab552d59e3f3f86af7e25e0c3a01c0285f23b4ce",
+      "artifact_sha256": {
+        "wdl": "9f649f2102727bf7ce6d3df7e79df2ea1e580e8c47abc240ac7dc67c87b274a2",
+        "ou": "3b6de29f29c7ec74dbea7c2da5957f9e1b75061738ce0e3ba31c172e387ba7e9",
+        "goals": "e4b7ebc2e69931867a8bc6fefe1a06cf6b881098f2f15d55c1646bc3765ffca7"
+      }
+    },
+    "0e518674-423a-45b4-9a5c-7214062a82d8": {
+      "content_sha256": "80bb0d4c1742643c8bc1ea4e34026ceae416b9ced9724df0e01e5469b0ad63b8",
+      "artifact_sha256": {
+        "wdl": "9f649f2102727bf7ce6d3df7e79df2ea1e580e8c47abc240ac7dc67c87b274a2",
+        "ou": "3b6de29f29c7ec74dbea7c2da5957f9e1b75061738ce0e3ba31c172e387ba7e9",
+        "goals": "e4b7ebc2e69931867a8bc6fefe1a06cf6b881098f2f15d55c1646bc3765ffca7"
+      }
+    }
+  },
+  "saved_shap": {
+    "directory": ".fr24-26-real-acceptance-preparation-20261031-01/real-acceptance-results",
+    "background_inventory": ".fr24-26-real-acceptance-preparation-20261031-01/backgrounds/inventory.json",
+    "inventory_sha256": "d5e34ffa5ac1ca14b93f311816212423bae08cd382c9c93d4d65f8a87fb49e32",
+    "keys": [
+      "wdl-B",
+      "ou-B",
+      "goals-B"
+    ]
+  },
+  "historical_replay": {
+    "state": "separate_application",
+    "web_url": "http://127.0.0.1:5174/?view=replay",
+    "api_url": "http://127.0.0.1:8000",
+    "evidence_mode": "synthetic"
+  },
+  "execution": {
+    "prediction": false,
+    "training": false,
+    "activation": false,
+    "result_linking": false,
+    "source_refresh": false,
+    "shap": false
+  }
+}

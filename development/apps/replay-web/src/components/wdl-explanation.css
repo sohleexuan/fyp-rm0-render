@@ -1,0 +1,28 @@
+.wdl-explanation { margin-block: 2rem; border-top: 3px solid #247965; padding-top: 1.25rem; overflow-wrap: anywhere; }
+.wdl-explanation-heading { display: flex; justify-content: space-between; align-items: start; gap: 1rem; flex-wrap: wrap; }
+.wdl-explanation-heading h4 { margin-top: .35rem; font-size: 1.35rem; }
+.wdl-explanation-heading > strong { font-size: .8rem; background: #e7f4ef; color: #195644; padding: .5rem .75rem; border-radius: .25rem; }
+.wdl-explanation-controls { display: flex; flex-wrap: wrap; gap: 1rem; margin-block: 1rem; }
+.wdl-explanation-controls label { display: grid; gap: .4rem; flex: 1 1 12rem; }
+.wdl-explanation-controls select { width: 100%; }
+.wdl-score-summary { display: flex; align-items: center; flex-wrap: wrap; gap: 1rem; padding: 1rem; background: #f0f5f3; border-left: 3px solid #247965; color: #17392f; }
+.wdl-score-summary p { margin: 0; }
+.wdl-score-summary strong { display: block; font-size: 1.1rem; font-variant-numeric: tabular-nums; }
+.wdl-explanation td { font-variant-numeric: tabular-nums; }
+.wdl-explanation .wdl-negative { color: #963e28; }
+.wdl-explanation .wdl-positive { color: #18614e; }
+.wdl-explanation .table-region { max-width: 100%; }
+.wdl-explanation details { margin-block: 1rem; }
+.wdl-main-factors { margin-block: 1.5rem; }
+.wdl-main-factors h5 { font-size: 1.2rem; margin-bottom: .5rem; }
+.wdl-factor-columns { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 1rem; }
+.wdl-factor-group { padding: 1rem; border: 1px solid #ccdcd6; border-radius: .3rem; min-width: 0; }
+.wdl-factor-group h6 { margin: 0 0 .75rem; font-size: 1rem; }
+.wdl-factor-group ol { margin: 0; padding-left: 1.25rem; }
+.wdl-factor-group li + li { border-top: 1px solid #dce6e1; padding-top: .75rem; margin-top: .75rem; }
+.wdl-factor-group li p { margin-block: .35rem; }
+.wdl-factor-group li > strong { font-variant-numeric: tabular-nums; }
+.wdl-feature-name { display: block; margin-block: .25rem; font-size: .75rem; font-weight: normal; }
+.wdl-feature-description { display: block; max-width: 35rem; font-weight: normal; line-height: 1.45; }
+@media (max-width: 600px) { .wdl-score-summary { display: grid; grid-template-columns: 1fr; gap: .5rem; } .wdl-score-summary > span { display: none; } .wdl-explanation table { min-width: 32rem; } }
+@media (max-width: 600px) { .wdl-factor-columns { grid-template-columns: 1fr; } }

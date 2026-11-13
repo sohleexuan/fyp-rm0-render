@@ -1,0 +1,18 @@
+{
+  "configuration_version": "increment-1-v1",
+  "source_base_url": "https://www.football-data.co.uk/mmz4281",
+  "seasons": ["2015/16", "2016/17", "2017/18", "2018/19", "2019/20", "2020/21", "2021/22", "2022/23", "2023/24", "2024/25", "2025/26"],
+  "split_status": "provisional; subject to supervisor instructions",
+  "splits": {
+    "train": ["2015/16", "2016/17", "2017/18", "2018/19", "2019/20", "2020/21", "2021/22", "2022/23"],
+    "validation": ["2023/24"],
+    "test": ["2024/25", "2025/26"]
+  },
+  "window": 5,
+  "cutoff": "strictly_prior_date",
+  "reset_each_season": true,
+  "readiness": {"general_min": 5, "venue_min": 3, "opponent_min": 1},
+  "increment_2_filtering": "not_applied; decide in Increment 2",
+  "team_mapping": "data/reference/team_aliases.csv",
+  "eda_outcome_splits": ["train"]
+}

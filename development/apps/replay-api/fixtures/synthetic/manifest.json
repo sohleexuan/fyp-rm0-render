@@ -1,0 +1,15 @@
+{
+  "schema_version": "synthetic-display-manifest-v1",
+  "catalog_id": "synthetic-p1-v1",
+  "evidence_mode": "synthetic_demo",
+  "final_test_authorized": false,
+  "fixture_count": 4,
+  "files": [
+    "actual-results.jsonl",
+    "feature-definitions.json",
+    "fixtures.jsonl",
+    "input-snapshots.jsonl",
+    "model-versions.json",
+    "predictions.jsonl"
+  ]
+}

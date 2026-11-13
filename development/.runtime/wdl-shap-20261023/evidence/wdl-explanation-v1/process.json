@@ -1,0 +1,1 @@
+{"cleanup_pending":false,"close_confirmed":true,"records":[{"cleanup_confirmed":true,"cleanup_errors":[],"elapsed_seconds":8.781000000424683,"limit_seconds":120,"model_load_attempts":1,"shap_calls":2,"thread_limit":1,"worker_diagnostic":""}]}

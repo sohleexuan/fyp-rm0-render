@@ -1,0 +1,4 @@
+{
+  "version": "development-team-identities-v1",
+  "teams": [{"team_id": "coventry_city", "canonical_name": "Coventry City", "provider_id": 1076, "provider_name": "Coventry City FC", "in_training_roster": false}]
+}

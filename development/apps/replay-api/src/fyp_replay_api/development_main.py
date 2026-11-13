@@ -1,0 +1,79 @@
+"""Explicit local development factory; real preview mode is OFF by default."""
+from contextlib import asynccontextmanager
+import json
+import os
+from pathlib import Path
+
+from .admin_main import create_app as admin_app
+from .current_season import CurrentSeasonResults
+from .development_preview import ObservedSchedule, PreviewService, router
+from .local_history import LocalHistoryReader, LocalHistorySettings
+from .prediction_preparation import PreparationService, router as preparation_router
+from .prediction_inference import router as closed_inference_router
+from .upcoming import FootballDataClient, check_match_conditions, project, router as schedule_router, UpcomingFixture, utc_now
+from .development_history import HistoryService,history_read_mode,router as history_router
+from .development_history_db import configured_store
+from .forecast_evaluation import router as evaluation_router
+from .admin_calibration import CalibrationService,router as calibration_router
+from .saved_shap import SavedShapService,router as saved_shap_router
+from .public_predictions import (PublicPredictionService, PublicForecastService,
+    router as public_predictions_router, forecast_router as public_forecast_router)
+
+
+def create_app(settings=None, *, enabled=None, results=None, anchor=None,
+               runner=None, clock=utc_now, local_history_settings=None, history_store=None,history_read_enabled=None,calibration_service=None,controlled_model_service=None,model_application=None,preview_max_runs=2,saved_shap_service=None,public_predictions_service=None,public_forecast_service=None):
+    if type(preview_max_runs) is not int or preview_max_runs not in (2,3):
+        raise ValueError('INVALID_DEVELOPMENT_RUN_BUDGET')
+    root=Path(__file__).resolve().parents[4]
+    if enabled is None:
+        flag=os.environ.get('FYP_DEVELOPMENT_PREVIEW_ENABLED','0')
+        if flag not in ('0','1'): raise ValueError('INVALID_DEVELOPMENT_MODE')
+        enabled=flag=='1'
+    if type(enabled) is not bool: raise ValueError('INVALID_DEVELOPMENT_MODE')
+    history_read_enabled=history_read_mode(enabled,history_read_enabled)
+    app=admin_app(settings,controlled_model_service=controlled_model_service,model_application=model_application)
+    if (enabled or history_read_enabled) and not app.state.auth.settings.loopback_http: raise ValueError('LOCAL_DEVELOPMENT_ONLY')
+    app.state.calibration=calibration_service if calibration_service is not None else CalibrationService(enabled=enabled)
+    if not enabled:app.state.calibration.enabled=False
+    if results is None:
+        # One shared client, at most TWO GETs for this deliberately bounded run.
+        results=CurrentSeasonResults(FootballDataClient(os.environ.get('FOOTBALL_DATA_API_KEY'),max_requests=2),
+            root/'.runtime/fr3-current-season',clock)
+    if anchor is None:
+        raw=json.loads((results.directory/'season-2502.json').read_text(encoding='utf-8'))
+        items,_=project(raw['payload'],results.aliases)
+        # The cache anchors the supported season, never a permitted match ID.
+        selected=next(f for f in items if f.season_id==2502)
+        anchor=UpcomingFixture(**selected.model_dump(),condition_checks=check_match_conditions(selected,clock()))
+    schedule=ObservedSchedule(results,anchor,clock)
+    local_history_settings=local_history_settings or LocalHistorySettings(root/'apps/replay-api/config/provider-history-base.csv',
+        root.parent/'fyp/data/processed/increment1-v1/configuration.json')
+    reader=LocalHistoryReader(clock,local_history_settings,current_results=results)
+    if enabled and runner is None:
+        from .preview_process import PreviewProcess
+        runner=PreviewProcess(root,candidate_policy=app.state.model_control.runtime_policy)
+    if (getattr(app.state,'model_application',None) is not None and runner is not None
+        and getattr(runner,'candidate_policy',None) is not app.state.model_control.runtime_policy):
+        raise ValueError('MODEL_APPLICATION_SCOPE_MISMATCH')
+    service=PreviewService(schedule,reader,enabled=enabled,runner=runner,model_control=app.state.model_control,max_runs=preview_max_runs)
+    app.state.upcoming_service=schedule
+    app.state.preparation_service=PreparationService(schedule,reader,prepared_input_enabled=enabled)
+    app.state.development_preview=service
+    app.state.development_history=HistoryService(enabled,
+        history_store if history_store is not None else configured_store() if enabled or history_read_enabled else None,
+        service,read_enabled=history_read_enabled)
+    service.history_service=app.state.development_history
+    app.state.saved_shap=saved_shap_service if saved_shap_service is not None else SavedShapService()
+    app.state.public_predictions=public_predictions_service if public_predictions_service is not None else PublicPredictionService()
+    app.state.public_forecasts=public_forecast_service if public_forecast_service is not None else PublicForecastService()
+    parent_lifespan=app.router.lifespan_context
+    @asynccontextmanager
+    async def lifespan(_app):
+        async with parent_lifespan(_app):
+            try:yield
+            finally:
+                service.close()
+                app.state.saved_shap.close()
+    app.router.lifespan_context=lifespan
+    for routes in (schedule_router,preparation_router,closed_inference_router,router,history_router,evaluation_router,calibration_router,saved_shap_router,public_predictions_router,public_forecast_router): app.include_router(routes)
+    return app

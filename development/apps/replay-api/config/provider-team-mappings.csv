@@ -1,0 +1,4 @@
+provider_team_id,provider_name,canonical_team_id,evidence
+351,Nottingham Forest FC,nottingham_forest,Retained provider full name matches existing Nottingham Forest canonical identity; short name Nottingham is not a global alias
+397,Brighton & Hove Albion FC,brighton,Retained provider full name matches existing Brighton and Hove Albion canonical identity; explicit ampersand and FC spelling only
+1076,Coventry City FC,coventry_city,Explicit development registration from retained provider identity; outside original training roster

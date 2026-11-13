@@ -1,0 +1,9 @@
+.forecast-evaluation { overflow-wrap: anywhere; }
+.evaluation-filters { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(220px, 100%), 1fr)); gap: 16px; margin-block: 24px; align-items: end; }
+.evaluation-filters label { display: grid; gap: 8px; min-width: 0; font-size: .85rem; }
+.evaluation-filters select, .evaluation-filters input, .evaluation-filters button { width: 100%; max-width: 100%; min-width: 0; min-height: 44px; padding: 10px; font: inherit; border: 1px solid var(--line); border-radius: 5px; background: var(--paper); color: var(--forest); }
+.forecast-evaluation article { margin-block: 24px; }
+.forecast-evaluation dl { display: grid; gap: 12px; grid-template-columns: repeat(auto-fit, minmax(min(180px, 100%), 1fr)); }
+.forecast-evaluation dt { color: var(--muted); font-size: .8rem; }
+.forecast-evaluation dd { margin: 6px 0 0; }
+.forecast-evaluation details { margin-block: 16px; }

@@ -1,0 +1,29 @@
+{
+  "artifact_hashes": {
+    "goals": "e4b7ebc2e69931867a8bc6fefe1a06cf6b881098f2f15d55c1646bc3765ffca7",
+    "ou": "3b6de29f29c7ec74dbea7c2da5957f9e1b75061738ce0e3ba31c172e387ba7e9",
+    "wdl": "9f649f2102727bf7ce6d3df7e79df2ea1e580e8c47abc240ac7dc67c87b274a2"
+  },
+  "candidate_coverage": 55,
+  "candidate_resolution_ledger_sha256": "48dc8e85dc7e3b99d3540c2ed9510e897e4d70ebbc76f3ca6fbe6055dc240367",
+  "final_test_authorized": false,
+  "final_test_unopened": true,
+  "review": {
+    "actionable_critical": 0,
+    "actionable_important": 0,
+    "actionable_minor": 0,
+    "evidence": "Independent validation review and conditional local commit approved in this project conversation; commit f69a3f2 records the reviewed change set",
+    "passed": true
+  },
+  "schema_version": "selection-review-freeze-v1",
+  "selected_components": {
+    "goals": "poisson_goals_CS_raw",
+    "ou": "lr_ou_C_sigmoid",
+    "wdl": "lr_wdl_C_raw"
+  },
+  "selection_commit": "f69a3f2cf4f6569765507dfba7ff9c2955443f49",
+  "selection_manifest_sha256": "ab5965ecca7c2db7f4e807a76e7b412f7c0dc9ea0d40b91a882f08701f082973",
+  "status": "selection_frozen",
+  "unresolved": 0,
+  "validation_replay_sha256": "56d3120684e6e1e2c9d32469c7313fa68d0d633ff11a85801f120bf2281674e3"
+}

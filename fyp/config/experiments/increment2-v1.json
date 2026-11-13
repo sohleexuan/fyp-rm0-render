@@ -1,0 +1,374 @@
+{
+  "protocol_version": "increment2-v1",
+  "status": "protocol_frozen_selection_not_frozen",
+  "dataset_version": "increment1-v1",
+  "snapshot_id": "football-data-20260914",
+  "increment1_commit": "3d64d116a7e69c4fa342e35a263cc7271824aac7",
+  "runtime": {
+    "python": "3.12.2",
+    "implementation": "CPython",
+    "platform": "Windows x86_64",
+    "dependency_lock": "requirements.lock"
+  },
+  "seed": 42,
+  "threads": 1,
+  "thread_environment": {
+    "OMP_NUM_THREADS": "1",
+    "OPENBLAS_NUM_THREADS": "1",
+    "MKL_NUM_THREADS": "1",
+    "NUMEXPR_NUM_THREADS": "1"
+  },
+  "wdl_class_order": [
+    "H",
+    "D",
+    "A"
+  ],
+  "wdl_encoding": {
+    "H": 0,
+    "D": 1,
+    "A": 2
+  },
+  "ou_class_order": [
+    0,
+    1
+  ],
+  "ou_positive_class": 1,
+  "splits": {
+    "train": [
+      "2015/16",
+      "2016/17",
+      "2017/18",
+      "2018/19",
+      "2019/20",
+      "2020/21",
+      "2021/22",
+      "2022/23"
+    ],
+    "validation": [
+      "2023/24"
+    ],
+    "test": [
+      "2024/25",
+      "2025/26"
+    ]
+  },
+  "folds": [
+    {
+      "train": [
+        "2015/16",
+        "2016/17",
+        "2017/18",
+        "2018/19"
+      ],
+      "evaluation": [
+        "2019/20"
+      ]
+    },
+    {
+      "train": [
+        "2015/16",
+        "2016/17",
+        "2017/18",
+        "2018/19",
+        "2019/20"
+      ],
+      "evaluation": [
+        "2020/21"
+      ]
+    },
+    {
+      "train": [
+        "2015/16",
+        "2016/17",
+        "2017/18",
+        "2018/19",
+        "2019/20",
+        "2020/21"
+      ],
+      "evaluation": [
+        "2021/22"
+      ]
+    },
+    {
+      "train": [
+        "2015/16",
+        "2016/17",
+        "2017/18",
+        "2018/19",
+        "2019/20",
+        "2020/21",
+        "2021/22"
+      ],
+      "evaluation": [
+        "2022/23"
+      ]
+    }
+  ],
+  "validation": {
+    "cutoff": "2024-01-01",
+    "calibration_operator": "<",
+    "selection_operator": ">=",
+    "minimum_class_count": 30,
+    "minimum_is_engineering_safeguard": true,
+    "observed_calibration": {
+      "n": 196,
+      "H": 94,
+      "D": 36,
+      "A": 66,
+      "over": 123,
+      "under": 73,
+      "earliest": "2023-08-11",
+      "latest": "2023-12-31"
+    },
+    "observed_selection": {
+      "n": 184,
+      "H": 81,
+      "D": 46,
+      "A": 57,
+      "over": 123,
+      "under": 61,
+      "earliest": "2024-01-01",
+      "latest": "2024-05-19"
+    }
+  },
+  "preprocessing": {
+    "feature_spec": "config/experiments/feature_sets-v1.json",
+    "imputer": "training_median",
+    "all_null_fallback": 0,
+    "missing_indicators": "all_allowlisted_columns",
+    "scale_families": [
+      "lr",
+      "poisson"
+    ],
+    "fit_scope": "current_training_partition_only",
+    "learned_feature_selection": false
+  },
+  "cohorts": {
+    "primary": "all_valid",
+    "diagnostic": [
+      "core_ready_true",
+      "core_ready_false",
+      "core_missing"
+    ],
+    "refit_for_diagnostics": false
+  },
+  "models": {
+    "lr": {
+      "fixed": {
+        "solver": "lbfgs",
+        "penalty": "l2",
+        "max_iter": 2000,
+        "tol": 1e-08,
+        "random_state": 42,
+        "class_weight": null
+      },
+      "grid": {
+        "C": [
+          0.01,
+          0.1,
+          1,
+          10
+        ]
+      }
+    },
+    "rf": {
+      "fixed": {
+        "n_estimators": 300,
+        "criterion": "gini",
+        "max_features": "sqrt",
+        "bootstrap": true,
+        "class_weight": null,
+        "random_state": 42,
+        "n_jobs": 1
+      },
+      "grid": {
+        "max_depth": [
+          3,
+          6,
+          null
+        ],
+        "min_samples_leaf": [
+          5,
+          15
+        ]
+      }
+    },
+    "xgb": {
+      "fixed": {
+        "tree_method": "hist",
+        "device": "cpu",
+        "n_jobs": 1,
+        "random_state": 42,
+        "subsample": 1,
+        "colsample_bytree": 1,
+        "reg_lambda": 1,
+        "reg_alpha": 0,
+        "min_child_weight": 1,
+        "validate_parameters": true
+      },
+      "tasks": {
+        "wdl": {
+          "objective": "multi:softprob",
+          "num_class": 3,
+          "eval_metric": "mlogloss"
+        },
+        "ou": {
+          "objective": "binary:logistic",
+          "eval_metric": "logloss"
+        }
+      },
+      "grid": {
+        "max_depth": [
+          2,
+          3
+        ],
+        "learning_rate": [
+          0.03,
+          0.1
+        ],
+        "n_estimators": [
+          100,
+          300
+        ]
+      },
+      "early_stopping": false
+    },
+    "poisson": {
+      "fixed": {
+        "solver": "lbfgs",
+        "max_iter": 2000,
+        "tol": 1e-08,
+        "fit_intercept": true
+      },
+      "grid": {
+        "alpha": [
+          0.01,
+          0.1,
+          1,
+          10
+        ]
+      },
+      "shared_alpha_and_features_for_pair": true,
+      "convergence_warning_disqualifies_selection": true
+    }
+  },
+  "feature_admission": {
+    "comparisons": [
+      [
+        "CS",
+        "C"
+      ],
+      [
+        "CO",
+        "C"
+      ],
+      [
+        "CSO",
+        "C"
+      ]
+    ],
+    "scope": "per_family_per_task",
+    "hyperparameters_frozen_on": "C",
+    "improvement": "core_metric_minus_experimental_metric",
+    "required_improving_folds": 3,
+    "mean_improvement_min": 0.005,
+    "validation_selection_improvement_strictly_gt": 0,
+    "use_uncalibrated_predictions": true,
+    "calibration_and_test_for_admission": false,
+    "threshold_is_statistical_significance": false
+  },
+  "calibration": {
+    "variants": [
+      "raw",
+      "sigmoid"
+    ],
+    "api": "CalibratedClassifierCV(FrozenEstimator(base), method=\"sigmoid\", ensemble=False, n_jobs=1)",
+    "fit_split": "validation_calibration",
+    "compare_split": "validation_selection",
+    "refit_complete_validation": false,
+    "fallback": "raw_with_reason",
+    "poisson_calibration": false
+  },
+  "metrics": {
+    "wdl_primary": "multiclass_log_loss",
+    "ou_primary": "binary_log_loss",
+    "goals_primary": "mean_of_home_and_away_mean_poisson_deviance",
+    "goals_secondary": [
+      "home_away_MAE",
+      "home_away_RMSE",
+      "mean_joint_negative_log_likelihood_untruncated_logpmf"
+    ],
+    "wdl_secondary": [
+      "accuracy",
+      "macro_f1",
+      "multiclass_brier_sum_over_classes",
+      "calibration"
+    ],
+    "ou_secondary": [
+      "accuracy",
+      "f1",
+      "brier",
+      "roc_auc_if_both_classes",
+      "calibration"
+    ],
+    "probability_clip_epsilon": 1e-15,
+    "binary_threshold": 0.5,
+    "reliability_bins": 5,
+    "reliability_binning": "equal_width"
+  },
+  "selection": {
+    "components": [
+      "wdl",
+      "ou",
+      "goals"
+    ],
+    "practical_tolerance": 0.005,
+    "tie_order": [
+      "fewer_input_features",
+      "raw_before_sigmoid",
+      "family_priority",
+      "candidate_id_lexical"
+    ],
+    "family_priority": [
+      "frequency",
+      "mean_goal_poisson",
+      "lr",
+      "poisson",
+      "rf",
+      "xgb"
+    ],
+    "hyperparameter_exact_tie": "first_in_declared_grid_order",
+    "poisson_required": true,
+    "post_test_changes": false
+  },
+  "poisson_distribution": {
+    "independent_goals": true,
+    "initial_K": 10,
+    "max_K": 100,
+    "tail_mass_tolerance": 1e-10,
+    "normalize_matrix_for_output": true,
+    "retain_raw_matrix_and_tail_mass": true,
+    "over_under_method": "analytic_total_poisson",
+    "expected_goals": "untruncated_lambda",
+    "scoreline_tie_log_atol": 1e-12,
+    "scoreline_tie_order": [
+      "total_goals",
+      "home_goals",
+      "away_goals"
+    ],
+    "invalid_lambda_or_excess_tail": "fail_explicitly"
+  },
+  "baselines": {
+    "frequency_laplace_alpha": 1,
+    "goal_rates": "training_home_and_away_means",
+    "zero_mean_numerical_floor": 1e-12
+  },
+  "final_test": {
+    "roster": "config/experiments/final_test_roster-v1.json",
+    "gate_contract": "config/experiments/final_test_gate-v1.json",
+    "requires_frozen_selection_manifest": true,
+    "rolling_features": true,
+    "refit": false,
+    "runner_implemented": false
+  }
+}
