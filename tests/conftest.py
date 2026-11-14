@@ -15,8 +15,7 @@ REPOSITORY = Path(__file__).resolve().parents[1]
 DEVELOPMENT = REPOSITORY.parents[2]
 WORKSPACE = DEVELOPMENT.parent / 'fyp'
 sys.path[:0] = [str(REPOSITORY / 'development/apps/replay-api/src'),
-               str(REPOSITORY / 'fyp/src'), str(REPOSITORY / 'cloud_src'),
-               str(DEVELOPMENT / '.nfr4/venv/Lib/site-packages')]
+               str(REPOSITORY / 'fyp/src'), str(REPOSITORY / 'cloud_src')]
 
 import psycopg
 from psycopg import sql
@@ -49,10 +48,13 @@ def run_postgres(binary, *arguments):
 
 @pytest.fixture(scope='session')
 def postgres_cluster():
-    binaries = WORKSPACE.parent / 'fyp-replay-p2-local-20260930-7836150f/postgresql-18.6/pgsql/bin'
+    default_binaries = WORKSPACE.parent / 'fyp-replay-p2-local-20260930-7836150f/postgresql-18.6/pgsql/bin'
+    binaries = Path(os.environ.get('FYP_TEST_POSTGRES_BIN', str(default_binaries))).resolve()
     if not (binaries / 'initdb.exe').is_file():
         pytest.fail('LOCAL_POSTGRES_BINARY_REQUIRED')
-    root = WORKSPACE / 'reports/deployment-source-archive-20261114' / ('postgres-' + uuid4().hex)
+    default_root = WORKSPACE / 'reports/deployment-source-archive-20261114'
+    storage = Path(os.environ.get('FYP_TEST_POSTGRES_ROOT', str(default_root))).resolve()
+    root = storage / ('postgres-' + uuid4().hex)
     root.mkdir(parents=True)
     data = root / 'data'
     cluster_name = 'fyp-source-archive-test-' + uuid4().hex

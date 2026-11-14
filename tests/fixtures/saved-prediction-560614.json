@@ -1,0 +1,447 @@
+{
+  "record_id": "3d5aa4b6-79f0-48fe-90fc-1eae0a9b0618",
+  "execution_id": "d4cf347b-19f3-4774-aad6-2304f7715c2b",
+  "provider_match_id": 560614,
+  "saved_at_utc": "2026-10-22T07:58:49.883198+00:00",
+  "content_sha256": "c770f504c3af2bc82e486381ab552d59e3f3f86af7e25e0c3a01c0285f23b4ce",
+  "document": {
+    "mode": "development_preview",
+    "input": {
+      "revision": "90576683c4f1c4fea1cf3b8946fe36853447e9a017fa524714410c45239c5c71",
+      "feature_names": [
+        "home_form_ppg_5",
+        "home_goals_for_avg_5",
+        "home_goals_against_avg_5",
+        "home_venue_ppg_5",
+        "home_venue_goals_for_avg_5",
+        "home_venue_goals_against_avg_5",
+        "home_season_ppg",
+        "home_rest_days_epl",
+        "home_opponent_strength_avg_5",
+        "away_form_ppg_5",
+        "away_goals_for_avg_5",
+        "away_goals_against_avg_5",
+        "away_venue_ppg_5",
+        "away_venue_goals_for_avg_5",
+        "away_venue_goals_against_avg_5",
+        "away_season_ppg",
+        "away_rest_days_epl",
+        "away_opponent_strength_avg_5",
+        "form_ppg_diff",
+        "season_ppg_diff",
+        "rest_days_epl_diff",
+        "home_shots_avg_5",
+        "home_shots_on_target_avg_5",
+        "home_opponent_adjusted_ppg_5",
+        "away_shots_avg_5",
+        "away_shots_on_target_avg_5",
+        "away_opponent_adjusted_ppg_5"
+      ],
+      "feature_values": [
+        1.6,
+        1.4,
+        1.2,
+        0.3333333333333333,
+        1.0,
+        1.6666666666666667,
+        1.1428571428571428,
+        7,
+        1.46,
+        3.0,
+        2.6,
+        1.0,
+        3.0,
+        2.6666666666666665,
+        0.3333333333333333,
+        3.0,
+        7,
+        1.1266666666666665,
+        -1.4,
+        -1.8571428571428572,
+        0,
+        null,
+        null,
+        1.7101939605110335,
+        null,
+        null,
+        2.7777964299703433
+      ],
+      "dataset_version": "local-content-e58b556d12f04f9103f2d449a7e7a11d6fde774345420d825492e2bdc5bce637",
+      "missing_features": [
+        "home_shots_avg_5",
+        "home_shots_on_target_avg_5",
+        "away_shots_avg_5",
+        "away_shots_on_target_avg_5"
+      ],
+      "configuration_version": "increment-1-v1",
+      "feature_snapshot_sha256": "22a7b64ca72c6a44187d711281493f0a2588be20e78e74fe93440ee0aadcf63a"
+    },
+    "models": {
+      "ou": {
+        "source": "selected_classifier",
+        "model_id": "lr_ou_C_sigmoid",
+        "processing": "sigmoid",
+        "artifact_sha256": "3b6de29f29c7ec74dbea7c2da5957f9e1b75061738ce0e3ba31c172e387ba7e9",
+        "artifact_evidence": "authenticated_at_execution"
+      },
+      "wdl": {
+        "source": "selected_classifier",
+        "model_id": "lr_wdl_C_raw",
+        "processing": "raw",
+        "artifact_sha256": "9f649f2102727bf7ce6d3df7e79df2ea1e580e8c47abc240ac7dc67c87b274a2",
+        "artifact_evidence": "authenticated_at_execution"
+      },
+      "goals": {
+        "source": "poisson_and_poisson_derived",
+        "model_id": "poisson_goals_CS_raw",
+        "processing": "raw",
+        "artifact_sha256": "e4b7ebc2e69931867a8bc6fefe1a06cf6b881098f2f15d55c1646bc3765ffca7",
+        "artifact_evidence": "authenticated_at_execution"
+      }
+    },
+    "fixture": {
+      "status": "TIMED",
+      "matchday": 8,
+      "provider": "football-data.org",
+      "away_team": {
+        "name": "Manchester City FC",
+        "short_name": "Man City",
+        "provider_id": 65,
+        "mapping_status": "mapped",
+        "canonical_team_id": "manchester_city",
+        "provider_updated_at_utc": null
+      },
+      "home_team": {
+        "name": "Aston Villa FC",
+        "short_name": "Aston Villa",
+        "provider_id": 58,
+        "mapping_status": "mapped",
+        "canonical_team_id": "aston_villa",
+        "provider_updated_at_utc": null
+      },
+      "season_id": 2502,
+      "season_label": "2026/27",
+      "competition_id": 2021,
+      "kickoff_at_utc": "2026-10-24T11:30:00Z",
+      "season_end_date": "2027-05-30",
+      "competition_code": "PL",
+      "competition_name": "Premier League",
+      "condition_checks": {
+        "kickoff": {
+          "status": "passed",
+          "reason_code": "KICKOFF_CONFIRMED_FUTURE"
+        },
+        "all_passed": true,
+        "match_status": {
+          "status": "passed",
+          "reason_code": "STATUS_PRE_MATCH_ALLOWED"
+        },
+        "team_mapping": {
+          "status": "passed",
+          "reason_code": "TEAM_MAPPING_VALID_DISTINCT"
+        },
+        "checked_at_utc": "2026-10-22T07:58:18.610293Z"
+      },
+      "provider_match_id": 560614,
+      "provider_utc_date": "2026-10-24T11:30:00Z",
+      "season_start_date": "2026-08-21",
+      "predictions_available": false,
+      "provider_updated_at_utc": "2026-10-22T00:20:26Z"
+    },
+    "preview": {
+      "mode": "development_preview",
+      "state": "complete",
+      "tasks": {
+        "ou": {
+          "output": {
+            "task": "ou",
+            "labels": [
+              "Under",
+              "Over"
+            ],
+            "origin": "selected_classifier_role",
+            "calibration": "sigmoid",
+            "component_ids": [
+              "lr_ou_C_raw",
+              "lr_ou_C_sigmoid"
+            ],
+            "probabilities": [
+              0.3712568037391185,
+              0.6287431962608815
+            ]
+          },
+          "reason": null,
+          "status": "computed",
+          "model_id": "lr_ou_C_sigmoid",
+          "processing": "sigmoid"
+        },
+        "wdl": {
+          "output": {
+            "task": "wdl",
+            "labels": [
+              "H",
+              "D",
+              "A"
+            ],
+            "origin": "selected_classifier_role",
+            "calibration": "none",
+            "component_ids": [
+              "lr_wdl_C_raw"
+            ],
+            "probabilities": [
+              0.15938184435143601,
+              0.19997385659737746,
+              0.6406442990511866
+            ]
+          },
+          "reason": null,
+          "status": "computed",
+          "model_id": "lr_wdl_C_raw",
+          "processing": "raw"
+        },
+        "goals": {
+          "output": {
+            "K": 15,
+            "origin": "selected_poisson_role",
+            "tail_mass": 4.062844398768651e-11,
+            "calibration": "none",
+            "top_scorelines": [
+              {
+                "away_goals": 1,
+                "home_goals": 0,
+                "probability": 0.11761242337844911
+              },
+              {
+                "away_goals": 1,
+                "home_goals": 1,
+                "probability": 0.11504479427565109
+              },
+              {
+                "away_goals": 2,
+                "home_goals": 0,
+                "probability": 0.09893748835227464
+              },
+              {
+                "away_goals": 2,
+                "home_goals": 1,
+                "probability": 0.09677755688284465
+              },
+              {
+                "away_goals": 0,
+                "home_goals": 0,
+                "probability": 0.06990617188349887
+              }
+            ],
+            "ou_probabilities": [
+              0.5033245128350612,
+              0.4966754871649388
+            ],
+            "derived_ou_origin": "poisson_derived",
+            "wdl_probabilities": [
+              0.21906981029438097,
+              0.24188995793004864,
+              0.5390402317755705
+            ],
+            "derived_wdl_origin": "poisson_derived",
+            "expected_away_goals": 1.682432612308601,
+            "expected_home_goals": 0.978168725470982,
+            "away_goal_distribution": [
+              0.18592115141553375,
+              0.3127998084594596,
+              0.2631322994380393,
+              0.14756745397543644,
+              0.062068074270905715,
+              0.020885070467312836,
+              0.005856287277428388,
+              0.0014075441003704955,
+              0.00029601226221573677,
+              5.5335631510555706e-05,
+              9.309847107605018e-06,
+              1.4239263990401447e-06,
+              1.9963835093935814e-07,
+              2.5836774791375748e-08,
+              3.1049023218487887e-09,
+              3.4825259495407337e-10
+            ],
+            "home_goal_distribution": [
+              0.37599902620686004,
+              0.3677904882430947,
+              0.17988057656254902,
+              0.05865118477105799,
+              0.014342688663717218,
+              0.002805913898003075,
+              0.00045744287023182997,
+              6.39223299072082e-05,
+              7.81585299680868e-06,
+              8.494692182618785e-07,
+              8.309242225540514e-08,
+              7.3889462521696545e-09,
+              6.023030115048674e-10,
+              4.5319536085465466e-11,
+              3.166439489403978e-12,
+              2.0648747197541848e-13
+            ]
+          },
+          "reason": null,
+          "status": "computed",
+          "model_id": "poisson_goals_CS_raw",
+          "processing": "raw"
+        }
+      },
+      "fixture": {
+        "status": "TIMED",
+        "matchday": 8,
+        "provider": "football-data.org",
+        "away_team": {
+          "name": "Manchester City FC",
+          "short_name": "Man City",
+          "provider_id": 65,
+          "mapping_status": "mapped",
+          "canonical_team_id": "manchester_city",
+          "provider_updated_at_utc": null
+        },
+        "home_team": {
+          "name": "Aston Villa FC",
+          "short_name": "Aston Villa",
+          "provider_id": 58,
+          "mapping_status": "mapped",
+          "canonical_team_id": "aston_villa",
+          "provider_updated_at_utc": null
+        },
+        "season_id": 2502,
+        "season_label": "2026/27",
+        "competition_id": 2021,
+        "kickoff_at_utc": "2026-10-24T11:30:00Z",
+        "season_end_date": "2027-05-30",
+        "competition_code": "PL",
+        "competition_name": "Premier League",
+        "condition_checks": {
+          "kickoff": {
+            "status": "passed",
+            "reason_code": "KICKOFF_CONFIRMED_FUTURE"
+          },
+          "all_passed": true,
+          "match_status": {
+            "status": "passed",
+            "reason_code": "STATUS_PRE_MATCH_ALLOWED"
+          },
+          "team_mapping": {
+            "status": "passed",
+            "reason_code": "TEAM_MAPPING_VALID_DISTINCT"
+          },
+          "checked_at_utc": "2026-10-22T07:58:18.610293Z"
+        },
+        "provider_match_id": 560614,
+        "provider_utc_date": "2026-10-24T11:30:00Z",
+        "season_start_date": "2026-08-21",
+        "predictions_available": false,
+        "provider_updated_at_utc": "2026-10-22T00:20:26Z"
+      },
+      "publishable": false,
+      "reason_code": null,
+      "execution_id": "d4cf347b-19f3-4774-aad6-2304f7715c2b",
+      "checked_at_utc": "2026-10-22T07:58:47.763540+00:00",
+      "fixed_match_id": 560614,
+      "input_revision": "90576683c4f1c4fea1cf3b8946fe36853447e9a017fa524714410c45239c5c71",
+      "schema_version": "development-preview-v1",
+      "completed_at_utc": "2026-10-22T07:58:47.196961+00:00",
+      "input_cutoff_utc": "2026-10-22T07:58:18.521913+00:00",
+      "provider_match_id": 560614,
+      "application_policy": {
+        "checks": {
+          "timing": true,
+          "binding": true,
+          "history": true,
+          "coverage": true,
+          "data_age": true,
+          "availability": true
+        },
+        "status": "passed",
+        "reasons": [],
+        "target_sha256": "4f7de1fba892249f0bb228ba2af5c5c0a137505dc98412861ad4589519f6e702",
+        "binding_sha256": "e549c06dea834f6394eba6982efb736de790fc30c7a1d8d4b5e1e164f0214643",
+        "mapping_sha256": "e21f9b155b4d0abd49cbf6fdb46fb0af4363a9c49ca2b0e51ec30e6da9056892",
+        "policy_version": "provider-observed-prior-date-v1",
+        "mapping_version": "development-team-map-v2",
+        "max_age_seconds": 300,
+        "response_sha256": "725d0dedecc29c14a6f2e4a97c40fa0d039a69f22042f7e200af10b1a1cb3d0f",
+        "snapshot_sha256": "22a7b64ca72c6a44187d711281493f0a2588be20e78e74fe93440ee0aadcf63a",
+        "admitted_results": 70,
+        "required_results": 70,
+        "projection_sha256": "3ec7671196d4f8e9d7891767cf87305abf87ceafc338aa6a7163bac9e25255ec",
+        "completed_at_known": false,
+        "configuration_sha256": "2d8c78b8c2f857e6a51b55f9238506c4cb28ffcd7f913dc44417e7215ca2d284",
+        "predictions_available": false,
+        "publication_time_known": false,
+        "strict_snapshot_passed": false,
+        "independent_coverage_verified": false
+      },
+      "data_fetched_at_utc": "2026-10-22T07:58:17.093967+00:00",
+      "missing_shot_features": 4,
+      "predictions_available": false,
+      "strict_snapshot_passed": false
+    },
+    "publishable": false,
+    "execution_id": "d4cf347b-19f3-4774-aad6-2304f7715c2b",
+    "evidence_kind": "selected_model_execution",
+    "record_purpose": "immutable_development_preview_not_current_forecast",
+    "schema_version": "development-preview-record-v1",
+    "unknown_evidence": {
+      "source_authenticity": "unknown",
+      "actual_completion_time": "unknown",
+      "original_publication_time": "unknown",
+      "independent_history_coverage": "unknown"
+    },
+    "application_policy": {
+      "checks": {
+        "timing": true,
+        "binding": true,
+        "history": true,
+        "coverage": true,
+        "data_age": true,
+        "availability": true
+      },
+      "status": "passed",
+      "reasons": [],
+      "target_sha256": "4f7de1fba892249f0bb228ba2af5c5c0a137505dc98412861ad4589519f6e702",
+      "binding_sha256": "e549c06dea834f6394eba6982efb736de790fc30c7a1d8d4b5e1e164f0214643",
+      "mapping_sha256": "e21f9b155b4d0abd49cbf6fdb46fb0af4363a9c49ca2b0e51ec30e6da9056892",
+      "policy_version": "provider-observed-prior-date-v1",
+      "mapping_version": "development-team-map-v2",
+      "max_age_seconds": 300,
+      "response_sha256": "725d0dedecc29c14a6f2e4a97c40fa0d039a69f22042f7e200af10b1a1cb3d0f",
+      "snapshot_sha256": "22a7b64ca72c6a44187d711281493f0a2588be20e78e74fe93440ee0aadcf63a",
+      "admitted_results": 70,
+      "required_results": 70,
+      "projection_sha256": "3ec7671196d4f8e9d7891767cf87305abf87ceafc338aa6a7163bac9e25255ec",
+      "completed_at_known": false,
+      "configuration_sha256": "2d8c78b8c2f857e6a51b55f9238506c4cb28ffcd7f913dc44417e7215ca2d284",
+      "predictions_available": false,
+      "publication_time_known": false,
+      "strict_snapshot_passed": false,
+      "independent_coverage_verified": false
+    },
+    "predictions_available": false,
+    "strict_snapshot_passed": false
+  },
+  "result_status": {
+    "state": "awaiting_verified_result",
+    "label": "Awaiting verified result",
+    "result": null,
+    "conflict": null,
+    "evaluation_eligibility": {
+      "policy_version": "prediction-before-source-kickoff-v1",
+      "state": "ineligible",
+      "timing_state": "unknown",
+      "reason_codes": [
+        "VERIFIED_RESULT_REQUIRED",
+        "SOURCE_KICKOFF_UNKNOWN"
+      ],
+      "input_cutoff_at_utc": "2026-10-22T07:58:18.521913+00:00",
+      "generated_at_utc": "2026-10-22T07:58:47.196961+00:00",
+      "saved_at_utc": "2026-10-22T07:58:49.883198+00:00",
+      "source_kickoff_at_utc": null
+    },
+    "eligible_for_completed_evaluation": false
+  }
+}

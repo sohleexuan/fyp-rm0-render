@@ -182,7 +182,8 @@ def validate_explanation(value, record, task, background_sha256):
     require([f['name'] for f in local['features']] == [f['name'] for f in glob['features']] == names,
             'EXPLANATION_FEATURE_MAPPING_MISMATCH')
     for feature, global_feature in zip(local['features'], glob['features'], strict=True):
-        require(feature['value'] == original[feature['name']] and type(feature['missing']) is bool and
+        require((feature['value'] is None or finite(feature['value'])) and
+                feature['value'] == original[feature['name']] and type(feature['missing']) is bool and
                 feature['missing'] == (original[feature['name']] is None), 'EXPLANATION_FEATURE_MAPPING_MISMATCH')
         vector(feature['contributions'], n); vector(global_feature['importance'], n)
         require(all(x >= 0 for x in global_feature['importance']), 'EXPLANATION_VALUES_INVALID')

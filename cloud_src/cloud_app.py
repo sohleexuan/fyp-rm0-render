@@ -379,6 +379,7 @@ def create_app():
         PublicPredictionService, PublicForecastService, router as public_router, forecast_router,
     )
     from fyp_replay_api.saved_shap import router as saved_shap_router
+    from fyp_replay_api.result_linking import CachedFinalResults, ResultLinkService
     from fyp_replay_api.upcoming import (
         FootballDataClient, UpcomingFixture, check_match_conditions, project,
         router as schedule_router, utc_now,
@@ -438,6 +439,7 @@ def create_app():
     app.state.preparation_service = PreparationService(schedule, reader, prepared_input_enabled=True)
     app.state.development_preview = preview
     app.state.development_history = history
+    app.state.result_linking = ResultLinkService(history_store, CachedFinalResults(schedule_directory))
     app.state.saved_shap = saved_shap
     app.state.calibration = calibration
     app.state.wdl_shap_display = ShapDisplayService()
