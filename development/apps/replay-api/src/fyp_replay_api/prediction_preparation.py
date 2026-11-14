@@ -71,6 +71,7 @@ class PreparationEvidence:
     expectation: 'InputSnapshotExpectation | None' = None
     declaration: 'InputSnapshotDeclaration | None' = None
     local_data: LocalDataSummary | None = None
+    source_archive: dict | None = None
 
 
 class EvidenceReader(Protocol):

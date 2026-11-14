@@ -87,6 +87,21 @@ def result_status():
         'eligible_for_completed_evaluation':False}
 
 
+def validate_record_archive(document, database):
+    binding = document.get('source_archive')
+    if binding is None:
+        return  # Older immutable records retain their original contents.
+    from .source_archive import PostgresSourceArchive, validate_binding
+    from .upcoming import timestamp
+    try:
+        validate_binding(binding, fixture=document['fixture'],
+            snapshot_sha=document['input']['feature_snapshot_sha256'],
+            cutoff=timestamp(document['preview']['input_cutoff_utc']),
+            archive=PostgresSourceArchive(database))
+    except (ValueError, KeyError, TypeError):
+        raise HistoryError('HISTORY_SOURCE_ARCHIVE_INVALID') from None
+
+
 class PreviewStore:
     def __init__(self,database):self.database=database
 
@@ -94,6 +109,7 @@ class PreviewStore:
         """ON CONFLICT waits for the other transaction; receipt follows commit."""
         fingerprint=digest(document)
         try:
+            validate_record_archive(document, self.database)
             with self.database.connect() as connection:
                 row=connection.execute('''INSERT INTO fr3_preview.records(execution_id,provider_match_id,kickoff_at,content_sha256,document)
                     VALUES(%s,%s,%s,%s,%s) ON CONFLICT(execution_id) DO NOTHING
@@ -127,6 +143,7 @@ class PreviewStore:
                     raise HistoryError('HISTORY_RECORD_NOT_FOUND',404)
                 value=envelope(row)
                 if digest(value['document'])!=value['content_sha256']:raise HistoryError('HISTORY_CONTENT_INVALID')
+                validate_record_archive(value['document'], self.database)
                 from .result_linking_db import statuses
                 value['result_status']=statuses(connection,[value['record_id']])[value['record_id']]
             return value

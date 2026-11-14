@@ -6,7 +6,7 @@ observations and no invented coverage receipt. The existing validator must rejec
 the missing coverage closure; the feature vector is never promoted to a forecast.
 No source acquisition, cleaning, pipeline, model or persistence code runs here.
 """
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import date, datetime, timezone
 import csv
 import hashlib
@@ -135,9 +135,11 @@ def _rows(raw):
 
 
 class LocalHistoryReader:
-    def __init__(self, clock, settings=None, *, settings_path=None, current_results=None):
+    def __init__(self, clock, settings=None, *, settings_path=None, current_results=None,
+                 source_archive=None):
         self.clock, self.settings = clock, settings
         self.current_results = current_results
+        self.source_archive = source_archive
         self.settings_path = Path(settings_path) if settings_path else Path(
             os.environ.get('FYP_LOCAL_HISTORY_SETTINGS') or
             Path(__file__).resolve().parents[2] / 'config' / 'local-history.json')
@@ -221,6 +223,14 @@ class LocalHistoryReader:
         summary.first_match_date = date.fromisoformat(days[0]) if days else None
         summary.latest_match_date = date.fromisoformat(days[-1]) if days else None
         summary.dataset_version = 'local-content-' + dataset_digest
+        if self.source_archive is not None:
+            if view is None or not view.source_captures:
+                raise LocalHistoryFailure('SOURCE_ARCHIVE_MISSING')
+            try:
+                for capture in view.source_captures:
+                    self.source_archive.validate_receipt(capture)
+            except ValueError:
+                raise LocalHistoryFailure('SOURCE_ARCHIVE_INVALID') from None
         cutoff = _utc(self.clock)
         if cutoff < max(summary.matches_read_at_utc, summary.configuration_read_at_utc):
             raise LocalHistoryFailure('LOCAL_HISTORY_CLOCK_INVALID')
@@ -286,6 +296,15 @@ class LocalHistoryReader:
             if summary.history_gap_days > settings.max_history_gap_days and 'LOCAL_HISTORY_TOO_OLD' not in summary.issues:
                 summary.issues.append('LOCAL_HISTORY_TOO_OLD')
         evidence = self._build(fixture, target_day, target, eligible, all_teams, config, cutoff, summary)
+        if self.source_archive is not None:
+            from .source_archive import build_binding
+            try:
+                binding = build_binding(fixture, view, eligible, cutoff,
+                    evidence.declaration.feature_snapshot_sha256, view.source_captures,
+                    aliases=self.current_results.aliases)
+            except ValueError:
+                raise LocalHistoryFailure('SOURCE_ARCHIVE_INVALID') from None
+            evidence = replace(evidence, source_archive=binding)
         if view is not None:
             from .provider_input import evaluate
             summary.provider_observed = evaluate(fixture, view, self.current_results.aliases, eligible,

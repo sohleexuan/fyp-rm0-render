@@ -48,6 +48,12 @@ def build_document(job,evidence,public,result,checked_at):
         'application_policy':evidence.local_data.provider_observed.model_dump(mode='json'),
         'unknown_evidence':{'source_authenticity':'unknown','actual_completion_time':'unknown','original_publication_time':'unknown',
             'independent_history_coverage':'unknown'},'record_purpose':'immutable_development_preview_not_current_forecast'}
+    if getattr(evidence, 'source_archive', None) is not None:
+        from .source_archive import validate_binding
+        validate_binding(evidence.source_archive, fixture=job['fixture'],
+            snapshot_sha=evidence.declaration.feature_snapshot_sha256,
+            cutoff=snapshot.information_cutoff_utc)
+        document['source_archive'] = deepcopy(evidence.source_archive)
     if job.get('version_pin') is not None:
         from .controlled_models import verify_execution_result
         verify_execution_result(job['version_pin'], result)

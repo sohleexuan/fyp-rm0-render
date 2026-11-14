@@ -4,6 +4,7 @@ Only an explicit FINISHED/fullTime record becomes a feature row. Observing it
 now does not establish its true completion time or original publication time.
 """
 from collections import Counter
+from copy import deepcopy
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta
 import hashlib
@@ -67,6 +68,7 @@ class SeasonView:
     payload: dict | None = None
     acquisition: dict | None = None
     diagnostics: dict | None = None
+    source_captures: list[dict] | None = None
 
 
 def canonical(value):
@@ -336,6 +338,12 @@ class CurrentSeasonResults:
         try:
             payload = self.client.fetch_season_matches(year)
             fetched = self.clock()
+            captures = deepcopy(getattr(self.client, 'last_captures', None))
+            if captures:
+                provider_capture = next(c for c in captures if c['source'] == 'football-data.org')
+                if provider_capture['response_sha256'] != hashlib.sha256(canonical(payload)).hexdigest():
+                    raise ProviderFailure('SOURCE_ARCHIVE_BINDING_INVALID')
+                fetched = timestamp(provider_capture['response_received_at_utc'])
             record['response_received_at_utc'] = fetched.isoformat()
             if fetched < started: raise ProviderFailure('INVALID_ACQUISITION_TIME')
             try:
@@ -384,6 +392,9 @@ class CurrentSeasonResults:
                 shot_fields_absent=view.summary.shot_statistics_fields.absent,
                 shot_fields_invalid=view.summary.shot_statistics_fields.invalid)
             entry = {'payload': payload, 'first_finished': first, 'record': record}
+            if captures:
+                entry['source_captures'] = captures
+                view.source_captures = deepcopy(captures)
             try:
                 self._commit(sid, entry)
             except OSError:
@@ -506,6 +517,7 @@ class CurrentSeasonResults:
                 season_id=fixture.season_id if fixture else None, season_label=fixture.season_label if fixture else None), [])
         view, _ = project_results(entry['payload'], timestamp(entry['record']['fetched_at_utc']), entry['first_finished'],
             self.aliases, fixture, timestamp(entry['record']['fetched_started_at_utc']), entry['record']['requested_season_year'])
+        view.source_captures = deepcopy(entry.get('source_captures'))
         if issue or self.clock() >= view.summary.fetched_at_utc + self.ttl:
             view.summary.state, view.summary.issue = 'stale', issue or 'CACHE_EXPIRED'
         return view

@@ -1,4 +1,5 @@
 """Allowlisted EPL fixture adapter. No replay, database or prediction dependencies."""
+import base64
 import csv
 import hashlib
 from datetime import date, datetime, timedelta, timezone
@@ -59,13 +60,19 @@ class FootballDataClient:
             raise ProviderFailure('INVALID_SEASON')
         return self._fetch({} if year is None else {'season': year})
 
-    def _fetch(self, query):
+    def fetch_season_capture(self, year: int | None = None) -> dict:
+        """Return the exact successful HTTP body and its actual observation times."""
+        if year is not None and (type(year) is not int or not 1900 <= year <= 9998):
+            raise ProviderFailure('INVALID_SEASON')
+        return self._fetch({} if year is None else {'season': year}, capture=True)
+
+    def _fetch(self, query, *, capture=False):
         with self._request_lock:
             if self.halted:
                 raise ProviderFailure(self._halt_reason or 'PROVIDER_UNAVAILABLE', 300)
-            return self._request(query)
+            return self._request(query, capture=True) if capture else self._request(query)
 
-    def _request(self, query):
+    def _request(self, query, *, capture=False):
         key = self._key.get_secret_value().strip()
         if not key:
             raise ProviderFailure("MISSING_CREDENTIALS", 300)
@@ -75,11 +82,35 @@ class FootballDataClient:
                           headers={"X-Auth-Token": key, "Accept": "application/json"})
         self.request_count += 1
         try:
+            if capture:
+                started = utc_now()
             with build_opener(NoRedirects()).open(request, timeout=8) as response:
                 body = response.read(2_000_001)
+                if capture:
+                    response_headers = {name.lower(): response.headers[name] for name in
+                                        ('Date', 'Content-Type', 'ETag', 'Last-Modified')
+                                        if response.headers.get(name) is not None}
+                    status = response.status
+            if capture:
+                received = utc_now()
             if len(body) > 2_000_000:
                 raise ProviderFailure("INVALID_RESPONSE")
-            return json.loads(body)
+            payload = json.loads(body)
+            if not capture:
+                return payload
+            canonical = json.dumps(payload, sort_keys=True, separators=(',', ':'),
+                                   ensure_ascii=False, allow_nan=False).encode('utf-8')
+            return {
+                'schema_version': 'source-capture-v1',
+                'source': 'football-data.org', 'endpoint': request.full_url,
+                'requested_season_year': query.get('season'),
+                'request_started_at_utc': started.isoformat(),
+                'response_received_at_utc': received.isoformat(),
+                'http_status': status, 'response_headers': response_headers,
+                'raw_base64': base64.b64encode(body).decode('ascii'),
+                'raw_sha256': hashlib.sha256(body).hexdigest(),
+                'response_sha256': hashlib.sha256(canonical).hexdigest(),
+            }
         except HTTPError as error:
             status = error.code
             if status in (401, 403, 429):

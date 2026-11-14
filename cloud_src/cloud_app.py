@@ -400,7 +400,13 @@ def create_app():
         if not target.exists() and (original_cache / name).is_file():
             shutil.copyfile(original_cache / name, target)
 
-    client = FootballDataClient(os.environ.get('FOOTBALL_DATA_API_KEY'), max_requests=2)
+    from fyp_replay_api.source_archive import ArchivedSeasonClient, PostgresSourceArchive
+    history_store = configured_store()
+    source_archive = PostgresSourceArchive(history_store.database, clock=utc_now)
+    client = ArchivedSeasonClient(
+        FootballDataClient(os.environ.get('FOOTBALL_DATA_API_KEY'), max_requests=2),
+        source_archive, clock=utc_now,
+    )
     results = CurrentSeasonResults(client, schedule_directory, utc_now, refresh_on_read=False)
     capture = json.loads((schedule_directory / 'season-2502.json').read_bytes())
     fixtures, _ = project(capture['payload'], results.aliases)
@@ -416,10 +422,10 @@ def create_app():
             ORIGINAL / 'data/processed/increment1-v1/configuration.json',
         ),
         current_results=results,
+        source_archive=source_archive,
     )
     runner = CloudPreviewProcess(DEVELOPMENT)
     preview = PreviewService(schedule, reader, enabled=True, runner=runner, model_control=control, max_runs=2)
-    history_store = configured_store()
     history = HistoryService(True, history_store, preview, read_enabled=True)
     preview.history_service = history
     saved_shap = NeonSavedShapService(

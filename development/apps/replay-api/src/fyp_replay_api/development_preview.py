@@ -122,10 +122,13 @@ class PreviewService:
             return None, None, 'INPUT_EVIDENCE_MISSING'
         policy = local.provider_observed
         if policy.status != 'passed': return evidence, None, ','.join(policy.reasons)
-        revision = digest([self.generation, fixture_revision(fixture), policy.response_sha256,
+        revision_parts = [self.generation, fixture_revision(fixture), policy.response_sha256,
             local.current_season.fetched_at_utc.isoformat(), policy.projection_sha256, policy.mapping_sha256,
             policy.configuration_sha256, evidence.declaration.snapshot.feature_names,
-            evidence.declaration.snapshot.feature_values])
+            evidence.declaration.snapshot.feature_values]
+        if getattr(evidence, 'source_archive', None) is not None:
+            revision_parts.append(digest(evidence.source_archive['captures']))
+        revision = digest(revision_parts)
         return evidence, revision, None
 
     def status(self, match_id):

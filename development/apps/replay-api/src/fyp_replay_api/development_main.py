@@ -21,7 +21,8 @@ from .public_predictions import (PublicPredictionService, PublicForecastService,
 
 
 def create_app(settings=None, *, enabled=None, results=None, anchor=None,
-               runner=None, clock=utc_now, local_history_settings=None, history_store=None,history_read_enabled=None,calibration_service=None,controlled_model_service=None,model_application=None,preview_max_runs=2,saved_shap_service=None,public_predictions_service=None,public_forecast_service=None):
+               runner=None, clock=utc_now, local_history_settings=None, history_store=None,history_read_enabled=None,calibration_service=None,controlled_model_service=None,model_application=None,preview_max_runs=2,saved_shap_service=None,public_predictions_service=None,public_forecast_service=None,
+               source_archive=None):
     if type(preview_max_runs) is not int or preview_max_runs not in (2,3):
         raise ValueError('INVALID_DEVELOPMENT_RUN_BUDGET')
     root=Path(__file__).resolve().parents[4]
@@ -48,7 +49,8 @@ def create_app(settings=None, *, enabled=None, results=None, anchor=None,
     schedule=ObservedSchedule(results,anchor,clock)
     local_history_settings=local_history_settings or LocalHistorySettings(root/'apps/replay-api/config/provider-history-base.csv',
         root.parent/'fyp/data/processed/increment1-v1/configuration.json')
-    reader=LocalHistoryReader(clock,local_history_settings,current_results=results)
+    reader=LocalHistoryReader(clock,local_history_settings,current_results=results,
+                              source_archive=source_archive)
     if enabled and runner is None:
         from .preview_process import PreviewProcess
         runner=PreviewProcess(root,candidate_policy=app.state.model_control.runtime_policy)
