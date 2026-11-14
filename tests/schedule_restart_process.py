@@ -1,0 +1,174 @@
+"""One real process serving the hosted factory through HTTPS ASGI test requests.
+
+Only upstream transports are doubled. Authentication, validation, source archive,
+accepted snapshot persistence and hosted startup composition use repository code.
+"""
+from copy import deepcopy
+from datetime import datetime, timedelta, timezone
+import json
+import os
+from pathlib import Path
+import secrets
+import sys
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path[:0] = [str(ROOT / 'cloud_src'), str(ROOT / 'development/apps/replay-api/src'),
+               str(ROOT / 'fyp/src'), str(ROOT / 'tests')]
+
+from fastapi.testclient import TestClient
+
+import cloud_app
+from cloud_schedule import PostgresScheduleSnapshots
+from conftest import LocalDatabase
+from archive_flow_support import RetainedProvider, csv_from_payload, response_capture
+from fyp_replay_api import source_archive, upcoming
+from fyp_replay_api.admin_auth import COOKIE_NAME, hash_password
+from fyp_replay_api.development_history_db import PreviewStore
+from fyp_replay_api.provider_input import digest
+
+MATCH_ID = 560643
+REFRESHED_KICKOFF = '2026-11-20T12:30:00Z'
+ORIGIN = 'https://schedule-restart-local.test'
+HEADERS = {'Origin': ORIGIN, 'X-FYP-Admin': '1'}
+
+
+class Clock:
+    def __init__(self):
+        self.offset = timedelta(0)
+        self.tick = 0.0
+
+    def now(self):
+        return datetime.now(timezone.utc) + self.offset
+
+    def monotonic(self):
+        return self.tick
+
+
+class OfflineProvider(RetainedProvider):
+    def __init__(self, payload, *, allowed):
+        super().__init__(payload)
+        self.allowed = allowed
+
+    def fetch_season_capture(self, year=None):
+        if not self.allowed:
+            self.request_count += 1
+            raise AssertionError('Restart GET must not acquire an upstream snapshot')
+        return super().fetch_season_capture(year)
+
+
+def build_app(database, state_directory, mode):
+    clock = Clock()
+    packaged = json.loads((ROOT / 'development/.runtime/fr3-current-season/season-2502.json').read_bytes())
+    payload = deepcopy(packaged['payload'])
+    selected = next(match for match in payload['matches'] if match['id'] == MATCH_ID)
+    selected['utcDate'] = REFRESHED_KICKOFF
+    provider = OfflineProvider(payload, allowed=mode == 'refresh')
+    aliases = upcoming.load_aliases()
+    archived_client = source_archive.ArchivedSeasonClient
+
+    class OfflineArchivedClient(archived_client):
+        def __init__(self, client, archive, clock, **options):
+            super().__init__(client, archive, clock,
+                csv_capture=lambda year: response_capture('football-data.co.uk',
+                    csv_from_payload(provider.payload, aliases), year), **options)
+
+    source_archive.ArchivedSeasonClient = OfflineArchivedClient
+    upcoming.FootballDataClient = lambda *args, **kwargs: provider
+    upcoming.utc_now = clock.now
+    cloud_app.configured_store = lambda: PreviewStore(database)
+    password = secrets.token_urlsafe(24)
+    os.environ.update(FYP_ADMIN_USERNAME='schedule-restart-admin',
+        FYP_ADMIN_PASSWORD_HASH=hash_password(password), FYP_ADMIN_ORIGIN=ORIGIN,
+        FYP_ADMIN_LOOPBACK_HTTP='0', FYP_CLOUD_STATE_DIR=str(state_directory))
+    web_directory = state_directory.parent / 'static'
+    web_directory.mkdir(exist_ok=True)
+    (web_directory / 'index.html').write_text('<!doctype html><title>Schedule restart test</title>', encoding='utf-8')
+    os.environ['FYP_CLOUD_WEB_DIST'] = str(web_directory)
+    app = cloud_app.create_app()
+    app.state.development_preview.monotonic = clock.monotonic
+    return app, provider, clock, password, packaged
+
+
+def capture_state(app, client, provider):
+    response = client.get('/api/v1/upcoming-fixtures')
+    assert response.status_code == 200, response.text
+    service = app.state.upcoming_service
+    entry = service.results._load(service.anchor)
+    upcoming = response.json()
+    selected = next(item for item in upcoming['items'] if item['provider_match_id'] == MATCH_ID)
+    return dict(upcoming=upcoming, kickoff=selected['kickoff_at_utc'], entry=deepcopy(entry), provider_calls=provider.request_count,
+        local_cache_exists=(service.results.directory / 'season-2502.json').is_file())
+
+
+def main():
+    config = json.loads(Path(sys.argv[1]).read_text(encoding='utf-8'))
+    database = LocalDatabase(**config['database'])
+    state_directory = Path(config['state_directory'])
+    assert not (state_directory / 'schedule/season-2502.json').exists()
+    app, provider, clock, password, packaged = build_app(database, state_directory, config['mode'])
+    store = PostgresScheduleSnapshots(database)
+    output = dict(pid=os.getpid(), mode=config['mode'], initial_state_directory_empty=True)
+    with TestClient(app, base_url=ORIGIN) as client:
+        assert client.get('/').status_code == 200
+        initial = capture_state(app, client, provider)
+        output['initial'] = initial
+        if config['mode'] == 'refresh':
+            # With no accepted row, startup uses the exact packaged payload and
+            # acquisition time. It never labels the old capture as a new fetch.
+            assert initial['entry']['payload'] == packaged['payload']
+            assert initial['entry']['record']['fetched_at_utc'] == packaged['record']['fetched_at_utc']
+            assert initial['kickoff'] != REFRESHED_KICKOFF
+            login = client.post('/api/v1/auth/login', headers=HEADERS,
+                json={'username': 'schedule-restart-admin', 'password': password})
+            assert login.status_code == 200 and COOKIE_NAME in client.cookies
+            assert 'Secure' in login.headers['set-cookie']
+            url = f'/api/v1/admin/upcoming-fixtures/{MATCH_ID}/refresh'
+            refreshed = client.post(url, headers=HEADERS, json={})
+            assert refreshed.status_code == 200, refreshed.text
+            assert refreshed.json()['state'] == 'refreshed', refreshed.text
+            output['refresh_response'] = refreshed.json()
+            accepted = capture_state(app, client, provider)
+            assert accepted['kickoff'] == REFRESHED_KICKOFF
+            assert len(accepted['entry']['source_captures']) == 2
+            assert store.latest(2502, now=clock.now(), aliases=app.state.upcoming_service.aliases) == accepted['entry']
+            output['accepted'] = accepted
+            # Advance only the refresh-coalescing monotonic clock. Acquisition
+            # timestamps keep their real relationship to PostgreSQL's clock.
+            clock.tick += 61
+            finished = next(match for match in provider.payload['matches'] if match['status'] == 'FINISHED')
+            finished['score']['fullTime']['home'] += 1
+            home, away = (finished['score']['fullTime'][side] for side in ('home', 'away'))
+            finished['score']['winner'] = 'HOME_TEAM' if home > away else 'AWAY_TEAM' if away > home else 'DRAW'
+            failed = client.post(url, headers=HEADERS, json={})
+            assert failed.status_code == 200, failed.text
+            assert failed.json()['state'] == 'failed', failed.text
+            assert failed.json()['reason_code'] == 'SOURCE_CONFLICT', failed.text
+            output['failed_response'] = failed.json()
+            after_failure = capture_state(app, client, provider)
+            assert after_failure['entry'] == accepted['entry']
+            assert store.latest(2502, now=clock.now(), aliases=app.state.upcoming_service.aliases) == accepted['entry']
+            output['after_failure'] = after_failure
+        else:
+            assert provider.request_count == 0
+            assert initial['kickoff'] == REFRESHED_KICKOFF
+            fetched = datetime.fromisoformat(initial['entry']['record']['fetched_at_utc'])
+            clock.offset = fetched + timedelta(seconds=301) - datetime.now(timezone.utc)
+            stale = capture_state(app, client, provider)
+            assert stale['upcoming']['state'] == 'stale'
+            assert stale['upcoming']['retrieved_at_utc'] == initial['upcoming']['retrieved_at_utc']
+            assert stale['entry'] == initial['entry'] and provider.request_count == 0
+            output['expired'] = stale
+    with database.connect() as connection:
+        connection.execute('SET TRANSACTION READ ONLY')
+        output['source_capture_count'] = connection.execute(
+            'SELECT count(*) FROM fr3_preview.source_captures').fetchone()[0]
+        output['accepted_snapshot_count'] = connection.execute(
+            'SELECT count(*) FROM fr3_preview.accepted_schedule_snapshots').fetchone()[0]
+        output['source_capture_digests'] = connection.execute(
+            "SELECT document->>'response_sha256' FROM fr3_preview.source_captures WHERE source='football-data.org' ORDER BY ingested_at").fetchall()
+    Path(config['output']).write_text(json.dumps(output, indent=2) + '\n', encoding='utf-8')
+    print(json.dumps(dict(pid=output['pid'], mode=output['mode'], status='passed')))
+
+
+if __name__ == '__main__':
+    main()

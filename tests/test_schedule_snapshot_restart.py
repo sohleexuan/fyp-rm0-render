@@ -1,0 +1,49 @@
+"""Accepted schedules survive complete app process and volatile-cache loss."""
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+
+ROOT = Path(__file__).resolve().parents[1]
+REFRESHED_KICKOFF = '2026-11-20T12:30:00Z'
+
+
+def service_process(database, directory, mode):
+    directory.mkdir()
+    output = directory / 'observed.json'
+    config = directory / 'config.json'
+    config.write_text(json.dumps(dict(mode=mode, state_directory=str(directory / 'state'), output=str(output),
+        database=dict(port=database.port, name=database.name, cluster_name=database.cluster_name))), encoding='utf-8')
+    environment = {key: value for key, value in os.environ.items()
+        if not key.startswith(('FYP_', 'PG')) and key not in ('PYTHONPATH', 'DATABASE_URL', 'FOOTBALL_DATA_API_KEY')}
+    result = subprocess.run([sys.executable, '-I', '-B', str(ROOT / 'tests/schedule_restart_process.py'), str(config)],
+        cwd=ROOT, env=environment, capture_output=True, text=True, timeout=60,
+        creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
+    (directory / 'process.log').write_text(result.stdout + result.stderr, encoding='utf-8')
+    assert result.returncode == 0, result.stdout + result.stderr
+    return json.loads(output.read_text(encoding='utf-8'))
+
+
+def test_full_hosted_refresh_and_fresh_process_restore_only_the_last_accepted_schedule(pg_database, tmp_path):
+    first = service_process(pg_database, tmp_path / 'process-a', 'refresh')
+    second = service_process(pg_database, tmp_path / 'process-b', 'restore')
+    assert first['pid'] != second['pid']
+    assert first['initial_state_directory_empty'] and second['initial_state_directory_empty']
+    accepted = first['accepted']['entry']
+    restored = second['initial']['entry']
+    assert restored == accepted
+    assert first['initial']['entry']['first_finished'] == accepted['first_finished']
+    assert first['after_failure']['entry'] == accepted
+    assert second['initial']['upcoming']['retrieved_at_utc'] == first['accepted']['upcoming']['retrieved_at_utc']
+    assert first['accepted']['kickoff'] == second['initial']['kickoff'] == REFRESHED_KICKOFF
+    assert first['initial']['kickoff'] != second['initial']['kickoff']
+    assert second['initial']['provider_calls'] == second['expired']['provider_calls'] == 0
+    assert first['source_capture_count'] == second['source_capture_count'] == 4
+    assert first['accepted_snapshot_count'] == second['accepted_snapshot_count'] == 1
+    accepted_digest = accepted['record']['response_sha256']
+    captured_digests = [row[0] for row in first['source_capture_digests']]
+    assert captured_digests[0] == accepted_digest
+    assert captured_digests[-1] != accepted_digest
+    assert second['expired']['upcoming']['state'] == 'stale'
+    assert second['expired']['entry'] == accepted

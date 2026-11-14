@@ -381,8 +381,7 @@ def create_app():
     from fyp_replay_api.saved_shap import router as saved_shap_router
     from fyp_replay_api.result_linking import CachedFinalResults, ResultLinkService
     from fyp_replay_api.upcoming import (
-        FootballDataClient, UpcomingFixture, check_match_conditions, project,
-        router as schedule_router, utc_now,
+        FootballDataClient, router as schedule_router, utc_now,
     )
     from fyp_replay_api.wdl_shap_display import ShapDisplayService, router as wdl_shap_router
 
@@ -396,25 +395,27 @@ def create_app():
     schedule_directory = state_directory / 'schedule'
     schedule_directory.mkdir(parents=True, exist_ok=True)
     original_cache = DEVELOPMENT / config.value['schedule_cache']
-    for name in ('season-2502.json', 'fetch-log.jsonl'):
-        target = schedule_directory / name
-        if not target.exists() and (original_cache / name).is_file():
-            shutil.copyfile(original_cache / name, target)
-
+    from cloud_schedule import PostgresScheduleSnapshots
     from fyp_replay_api.source_archive import ArchivedSeasonClient, PostgresSourceArchive
     history_store = configured_store()
+    snapshots = PostgresScheduleSnapshots(history_store.database, clock=utc_now)
     source_archive = PostgresSourceArchive(history_store.database, clock=utc_now)
     client = ArchivedSeasonClient(
         FootballDataClient(os.environ.get('FOOTBALL_DATA_API_KEY'), max_requests=2),
         source_archive, clock=utc_now,
     )
-    results = CurrentSeasonResults(client, schedule_directory, utc_now, refresh_on_read=False)
-    capture = json.loads((schedule_directory / 'season-2502.json').read_bytes())
-    fixtures, _ = project(capture['payload'], results.aliases)
-    selected = next(fixture for fixture in fixtures if fixture.season_id == 2502)
-    anchor = UpcomingFixture(
-        **selected.model_dump(), condition_checks=check_match_conditions(selected, utc_now())
-    )
+    results = CurrentSeasonResults(client, schedule_directory, utc_now, refresh_on_read=False,
+                                   snapshot_store=snapshots)
+    # Source captures include rejected acquisitions. Only the separately recorded
+    # accepted inventory is eligible to replace the packaged startup fallback.
+    capture = snapshots.latest(2502, now=utc_now(), aliases=results.aliases)
+    if capture is None:
+        capture = json.loads((original_cache / 'season-2502.json').read_bytes())
+        log = schedule_directory / 'fetch-log.jsonl'
+        if not log.exists() and (original_cache / 'fetch-log.jsonl').is_file():
+            shutil.copyfile(original_cache / 'fetch-log.jsonl', log)
+    # Only season identity is needed as the anchor, even after the final round.
+    anchor = results.restore(capture).summary
     schedule = ObservedSchedule(results, anchor, utc_now)
     reader = LocalHistoryReader(
         utc_now,

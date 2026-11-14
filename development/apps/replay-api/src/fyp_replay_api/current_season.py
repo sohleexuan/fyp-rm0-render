@@ -1,4 +1,4 @@
-"""Official EPL season list cache. No per-team fetches, models or database.
+"""Official EPL season list cache with optional accepted-snapshot persistence.
 
 Only an explicit FINISHED/fullTime record becomes a feature row. Observing it
 now does not establish its true completion time or original publication time.
@@ -263,9 +263,36 @@ def project_results(payload, fetched, first_finished, aliases, expected=None, st
         raise ProviderFailure('INVALID_RESPONSE') from None
 
 
+def validate_cache_entry(entry, now, aliases, fixture=None):
+    """Validate retained bytes and observations without inventing a new fetch.
+
+    Used by the local cache and durable accepted-snapshot reader. The original
+    acquisition times and first-finished ledger remain part of the evidence.
+    """
+    if not isinstance(entry, dict) or not isinstance(entry.get('record'), dict) or not isinstance(entry.get('first_finished'), dict):
+        raise ValueError('Invalid season cache entry')
+    record = entry['record']
+    if hashlib.sha256(canonical(entry['payload'])).hexdigest() != record['response_sha256']:
+        raise ValueError('Invalid season response binding')
+    fetched, started = timestamp(record['fetched_at_utc']), timestamp(record['fetched_started_at_utc'])
+    if fetched is None or started is None or started > fetched or fetched > now:
+        raise ValueError('Invalid season acquisition time')
+    view, first = project_results(entry['payload'], fetched, entry['first_finished'], aliases,
+        fixture, started, record['requested_season_year'])
+    if first != entry['first_finished']:
+        raise ValueError('Incomplete season observation ledger')
+    projected = view.summary.model_dump(mode='json')
+    for field in ('season_id', 'season_label', 'season_start_date', 'season_end_date', 'response_count'):
+        if field in record and record[field] != projected[field]:
+            raise ValueError('Invalid season cache metadata')
+    view.source_captures = deepcopy(entry.get('source_captures'))
+    return view
+
+
 class CurrentSeasonResults:
-    def __init__(self, client, directory, clock, *, aliases=None, ttl=timedelta(minutes=5), refresh_on_read=False, monotonic=time.monotonic):
+    def __init__(self, client, directory, clock, *, aliases=None, ttl=timedelta(minutes=5), refresh_on_read=False, monotonic=time.monotonic, snapshot_store=None):
         self.client, self.directory, self.clock, self.ttl = client, Path(directory), clock, ttl
+        self.snapshot_store = snapshot_store
         self.aliases = load_aliases() if aliases is None else aliases
         self.refresh_on_read = refresh_on_read
         self._lock, self._next, self._memory, self._issues = Lock(), {}, {}, {}
@@ -274,6 +301,22 @@ class CurrentSeasonResults:
 
     def _path(self, sid):
         return self.directory / f'season-{identifier(sid)}.json'
+
+    def restore(self, entry):
+        """Restore accepted evidence without fetching or accepting it again."""
+        with self._lock:
+            retained = deepcopy(entry)
+            view = validate_cache_entry(retained, self.clock(), self.aliases)
+            sid = identifier(retained['record']['season_id'])
+            issue = None
+            try:
+                self._commit(sid, retained)
+            except OSError:
+                if self.snapshot_store is None:
+                    raise
+                issue = 'CACHE_WRITE_FAILED'
+            self._memory[sid], self._next[sid], self._issues[sid] = retained, view.summary.fetched_at_utc + self.ttl, issue
+            return self._view(retained, None, issue)
 
     def _load(self, fixture):
         sid = fixture.season_id
@@ -284,12 +327,7 @@ class CurrentSeasonResults:
             with path.open('rb') as stream: raw = stream.read(2_500_001)
             if len(raw) > 2_500_000: raise ValueError()
             entry = json.loads(raw)
-            if hashlib.sha256(canonical(entry['payload'])).hexdigest() != entry['record']['response_sha256']:
-                raise ValueError()
-            fetched, started = timestamp(entry['record']['fetched_at_utc']), timestamp(entry['record']['fetched_started_at_utc'])
-            if fetched is None or started is None or started > fetched or fetched > self.clock(): raise ValueError()
-            project_results(entry['payload'], fetched, entry['first_finished'], self.aliases, fixture, started,
-                            entry['record']['requested_season_year'])
+            validate_cache_entry(entry, self.clock(), self.aliases, fixture)
             self._memory[sid] = entry
             return entry
         except (ValueError, OSError, KeyError, TypeError, ProviderFailure):
@@ -395,19 +433,32 @@ class CurrentSeasonResults:
             if captures:
                 entry['source_captures'] = captures
                 view.source_captures = deepcopy(captures)
+            if self.snapshot_store is not None:
+                try:
+                    self.snapshot_store.save(sid, entry)
+                except Exception:
+                    raise ProviderFailure('CACHE_WRITE_FAILED') from None
+            cache_write_failed = False
             try:
                 self._commit(sid, entry)
             except OSError:
-                raise ProviderFailure('CACHE_WRITE_FAILED') from None
-            self._memory[sid], self._next[sid], self._issues[sid] = entry, fetched + self.ttl, None
+                if self.snapshot_store is None:
+                    raise ProviderFailure('CACHE_WRITE_FAILED') from None
+                # The durable snapshot has already been accepted. A volatile
+                # cache failure must not turn it into a rejected acquisition.
+                cache_write_failed = True
+            self._memory[sid], self._next[sid], self._issues[sid] = entry, fetched + self.ttl, 'CACHE_WRITE_FAILED' if cache_write_failed else None
             counts['persisted_inventory_records'] = view.summary.response_count
             incomplete = view.summary.missing_shot_statistics > 0
             rejected = any(not k.startswith('STATUS_') or k == 'STATUS_UNKNOWN' for k in view.summary.excluded_counts)
-            attempt = self._attempt(sid, started, tick, counts, 'partial' if incomplete or rejected else 'successful',
-                'OPTIONAL_STATISTICS_INCOMPLETE' if incomplete else 'RESULT_RECORDS_EXCLUDED' if rejected else None)
+            attempt = self._attempt(sid, started, tick, counts, 'partial' if cache_write_failed or incomplete or rejected else 'successful',
+                'CACHE_WRITE_FAILED' if cache_write_failed else 'OPTIONAL_STATISTICS_INCOMPLETE' if incomplete else 'RESULT_RECORDS_EXCLUDED' if rejected else None)
             warning_record = {**record, 'outcome': 'cached', 'refresh_attempt': attempt}
+            if cache_write_failed:
+                view.summary.state, view.summary.issue = 'stale', 'CACHE_WRITE_FAILED'
+                warning_record['issue'] = 'CACHE_WRITE_FAILED'
             self._warning_attempts[sid] = warning_record
-            if not self._log(warning_record):
+            if not self._log(warning_record) and not cache_write_failed:
                 self._issues[sid] = 'ACQUISITION_LOG_WRITE_FAILED'
                 view.summary.state, view.summary.issue = 'stale', 'ACQUISITION_LOG_WRITE_FAILED'
                 attempt.update(state='partial', reason_code='ACQUISITION_LOG_WRITE_FAILED')

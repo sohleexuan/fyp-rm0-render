@@ -87,4 +87,5 @@ def pg_database(postgres_cluster):
                          options='-c timezone=UTC') as owner:
         owner.execute((REPOSITORY / 'cloud_src/init.sql').read_text())
         owner.execute((REPOSITORY / 'cloud_src/source_archive.sql').read_text())
+        owner.execute((REPOSITORY / 'cloud_src/accepted_schedule.sql').read_text())
     return LocalDatabase(port, name, cluster_name)
