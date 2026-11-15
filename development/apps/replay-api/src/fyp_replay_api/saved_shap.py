@@ -117,7 +117,7 @@ class SavedShapService:
                     strict_snapshot_passed=False, compute_enabled=enabled and self.authorized,
                     explanation=None)
 
-    def _scope(self, record_id, task, history):
+    def _binding_scope(self, record_id, task, history):
         require(task in TASKS, 'EXPLANATION_TASK_INVALID')
         record = deepcopy(history.detail(record_id))
         pin = record['document'].get('version_association')
@@ -128,12 +128,20 @@ class SavedShapService:
         reference = self.backgrounds.get((task, version['content_sha256']))
         require(reference is not None, 'BACKGROUND_NOT_CONFIGURED')
         binding = record_binding(record, task, reference.content_sha256)
+        return record, pin, version, reference, binding
+
+    def _scope(self, record_id, task, history):
+        record, pin, version, reference, binding = self._binding_scope(record_id, task, history)
         path = safe_path(self.directory)/(digest(binding)+'.json')
         return record, pin, version, reference, binding, path
 
-    @staticmethod
-    def _read(path, record, task, binding):
+    @classmethod
+    def _read(cls, path, record, task, binding):
         retained = read_json(path, MAX_RESULT)
+        return cls._validate_retained(retained, record, task, binding)
+
+    @staticmethod
+    def _validate_retained(retained, record, task, binding):
         require(retained['schema_version'] == 'saved-shap-retention-v1' and
                 digest(retained['content']) == retained['content_sha256'], 'EXPLANATION_RETENTION_CHANGED')
         content = retained['content']

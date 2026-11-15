@@ -43,24 +43,11 @@ class NeonSavedShapService(SavedShapService):
                 'CLOUD_SHAP_BINDING_CONFLICT')
         raw = canonical(document)
         require(len(raw) <= MAX_RESULT, 'EVIDENCE_TOO_LARGE')
-        directory = safe_path(self.directory)
-        directory.mkdir(parents=True, exist_ok=True)
-        temporary = None
-        try:
-            with tempfile.NamedTemporaryFile(prefix='neon-validate-', suffix='.json',
-                                             dir=directory, delete=False) as stream:
-                temporary = Path(stream.name)
-                stream.write(raw)
-                stream.flush()
-                os.fsync(stream.fileno())
-            explanation = self._read(temporary, record, task, binding)
-            return raw, explanation
-        finally:
-            if temporary is not None:
-                temporary.unlink(missing_ok=True)
+        return raw, self._validate_retained(document, record, task, binding)
 
     def _install(self, path, raw):
         path = safe_path(path)
+        path.parent.mkdir(parents=True, exist_ok=True)
         temporary = None
         try:
             with tempfile.NamedTemporaryFile(prefix='neon-hydrate-', suffix='.json',
@@ -74,16 +61,19 @@ class NeonSavedShapService(SavedShapService):
             if temporary is not None:
                 temporary.unlink(missing_ok=True)
 
-    def _hydrate(self, record, task, binding, path):
+    def _stored_row(self, binding):
         try:
             with self.database.connect() as connection:
                 connection.execute('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY')
-                row = connection.execute(
+                return connection.execute(
                     'SELECT content_sha256, document FROM fr3_preview.saved_shap_results '
                     'WHERE binding_sha256=%s', (digest(binding),),
                 ).fetchone()
         except Exception:
             raise self._store_error() from None
+
+    def _hydrate(self, record, task, binding, path):
+        row = self._stored_row(binding)
         if row is None:
             self._discard(path)
             return False
@@ -125,18 +115,17 @@ class NeonSavedShapService(SavedShapService):
         response = self._base(record_id, task, history)
         if response['state'] == 'disabled':
             return response
-        if not self._publication_lock.acquire(blocking=False):
-            response['reason_code'] = 'SHAP_BUSY'
-            return response
         try:
-            record, _, _, _, binding, path = self._scope(record_id, task, history)
-            if self._hydrate(record, task, binding, path):
+            # The read-only transaction sees committed rows. A concurrent
+            # computation may still have an unpublished file in its cache.
+            record, _, _, _, binding = self._binding_scope(record_id, task, history)
+            row = self._stored_row(binding)
+            if row is not None:
+                _, explanation = self._validated_document(row[1], row[0], record, task, binding)
                 response.update(state='available', reason_code=None,
-                                explanation=self._read(path, record, task, binding))
+                                explanation=explanation)
         except Exception as error:
             response['reason_code'] = self._reason(error)
-        finally:
-            self._publication_lock.release()
         return response
 
     def compute(self, record_id, task, history, *, publish_guard=lambda: None):
