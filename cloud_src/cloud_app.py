@@ -44,6 +44,7 @@ from fyp_replay_api.candidate_handoff import CandidateHandoffService
 
 from cloud_db import LOCAL_HISTORY_CONFIG_ENV, configured_store
 from cloud_shap import NeonSavedShapService
+from cloud_strict_bundle import restore_strict_bundle
 from cloud_workers import build_retained_control, CloudPreviewProcess, CloudSavedShapProcess
 
 DEVELOPMENT = Path(fyp_replay_api.__file__).resolve().parents[4]
@@ -376,7 +377,13 @@ def create_app():
     )
     from fyp_replay_api.wdl_shap_display import ShapDisplayService, router as wdl_shap_router
 
-    strict = configured_strict_source()
+    state_directory = Path(os.environ.get('FYP_CLOUD_STATE_DIR', '/tmp/fyp-cloud'))
+    if not state_directory.is_absolute():
+        raise ValueError('CLOUD_STATE_DIRECTORY_MUST_BE_ABSOLUTE')
+    if restore_strict_bundle(state_directory) is None:
+        strict = configured_strict_source()
+    else:
+        strict = configured_strict_source(require_external_transport=True)
     settings = AdminSettings.from_environment()
     local_isolated = bool(os.environ.get(LOCAL_HISTORY_CONFIG_ENV))
     if local_isolated and (strict is None or not settings.loopback_http):
@@ -390,9 +397,6 @@ def create_app():
     control = build_retained_control(DEVELOPMENT)
     app = hosted_admin(settings, control, local_isolated=local_isolated, archive_mode=offline_schedule)
     config = load_config()
-    state_directory = Path(os.environ.get('FYP_CLOUD_STATE_DIR', '/tmp/fyp-cloud'))
-    if not state_directory.is_absolute():
-        raise ValueError('CLOUD_STATE_DIRECTORY_MUST_BE_ABSOLUTE')
     schedule_directory = state_directory / 'schedule'
     schedule_directory.mkdir(parents=True, exist_ok=True)
     history_store = configured_store()

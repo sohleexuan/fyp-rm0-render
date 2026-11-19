@@ -87,6 +87,30 @@ def test_configured_release_resolves_relative_to_file_without_using_current_dire
     assert one.verifier is two.verifier
 
 
+def test_bundle_requires_independent_trust_files(configured_release, monkeypatch, tmp_path):
+    path, config = configured_release
+    path.write_text(json.dumps(config))
+    monkeypatch.setenv(release.CONFIG_ENV, str(path))
+    monkeypatch.delenv(release.COLLECTOR_PUBLIC_KEY_ENV, raising=False)
+    monkeypatch.delenv(release.CA_BUNDLE_ENV, raising=False)
+    used = []
+
+    def verifier(*paths):
+        used.append(paths)
+        return object()
+
+    monkeypatch.setattr(release, 'TransportVerifier', verifier)
+    with pytest.raises(ValueError, match='STRICT_RELEASE_TRANSPORT_INVALID'):
+        release.configured_strict_source(require_external_transport=True)
+    public_key, ca_bundle = tmp_path / 'collector.pem', tmp_path / 'roots.pem'
+    for file in (public_key, ca_bundle):
+        file.touch()
+    monkeypatch.setenv(release.COLLECTOR_PUBLIC_KEY_ENV, str(public_key))
+    monkeypatch.setenv(release.CA_BUNDLE_ENV, str(ca_bundle))
+    assert set(release.configured_strict_source(require_external_transport=True).selections) == {560642, 560643}
+    assert used == [(public_key, ca_bundle)]
+
+
 @pytest.mark.parametrize(('change', 'reason'), [
     ('duplicate_fixture', 'STRICT_RELEASE_FIXTURE_INVALID'),
     ('other_binding', 'STRICT_RELEASE_FIXTURE_INVALID'),

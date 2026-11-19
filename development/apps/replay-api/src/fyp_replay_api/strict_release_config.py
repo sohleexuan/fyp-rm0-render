@@ -12,6 +12,8 @@ from .transport_proof import TransportVerifier, instant
 
 CONFIG_ENV = 'FYP_STRICT_FORECAST_CONFIG'
 CONFIG_SCHEMA = 'strict-forecast-release-v1'
+COLLECTOR_PUBLIC_KEY_ENV = 'FYP_STRICT_FORECAST_COLLECTOR_PUBLIC_KEY_FILE'
+CA_BUNDLE_ENV = 'FYP_STRICT_FORECAST_CA_BUNDLE_FILE'
 
 
 def _fields(value, expected):
@@ -29,7 +31,15 @@ def _path(root, value, *, directory=False):
     return path
 
 
-def load_strict_source(configuration):
+def _transport_path(root, manifest_path, override):
+    if override is None:
+        return _path(root, manifest_path)
+    if not override or not Path(override).is_absolute():
+        raise ValueError('STRICT_RELEASE_TRANSPORT_INVALID')
+    return _path(root, str(override))
+
+
+def load_strict_source(configuration, *, public_key=None, ca_bundle=None, require_external_transport=False):
     """Build the offline fixture source using paths relative to the config or mounts."""
     path = Path(configuration).resolve()
     try:
@@ -44,9 +54,10 @@ def load_strict_source(configuration):
     _path(capture, 'captures.sqlite')
 
     transport = _fields(config['transport'], 'public_key ca_bundle')
-    key = _path(root, transport['public_key'])
-    roots = _path(root, transport['ca_bundle'])
-    if any(path.is_relative_to(capture) for path in (key, roots)):
+    key = _transport_path(root, transport['public_key'], public_key)
+    roots = _transport_path(root, transport['ca_bundle'], ca_bundle)
+    if any(path.is_relative_to(capture) or (require_external_transport and path.is_relative_to(root))
+           for path in (key, roots)):
         raise ValueError('STRICT_RELEASE_TRANSPORT_INVALID')
     try:
         verifier = TransportVerifier(key, roots)
@@ -94,6 +105,10 @@ def load_strict_source(configuration):
     return StrictFixtureSource(selections, schedule_source=selections[schedule_id].source)
 
 
-def configured_strict_source():
+def configured_strict_source(*, require_external_transport=False):
     configuration = os.environ.get(CONFIG_ENV)
-    return load_strict_source(configuration) if configuration is not None else None
+    if configuration is None:
+        return None
+    return load_strict_source(configuration, public_key=os.environ.get(COLLECTOR_PUBLIC_KEY_ENV),
+                              ca_bundle=os.environ.get(CA_BUNDLE_ENV),
+                              require_external_transport=require_external_transport)

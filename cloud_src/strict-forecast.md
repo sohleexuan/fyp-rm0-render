@@ -68,3 +68,49 @@ The existing `cloud_src/init.sql` provisions `fr3_preview.records` and
 mode also uses `source_archive.sql` and `accepted_schedule.sql`.
 Keep all evidence, private keys, database files and local credentials outside
 the deployment source tree.
+
+## Render Free archive restore
+
+Run `python cloud_src/pack_strict_forecast.py <accepted-manifest> <output-directory>`
+to create an XZ archive, its Base64 text, a file inventory and a release report.
+The packer keeps the accepted cutoffs and original bytes of the evidence,
+verifies the source and export digests, and checks SQLite before copying it.
+Supply only already committed SQLite files. Keep generated files outside Git
+and the Docker build context.
+
+Upload the exact contents of `strict-forecast.tar.xz.b64` as a Render Secret
+File with that name. Add `strict-source-collector-public.pem` as a separate
+Secret File, using the trusted collector public key from the accepted
+configuration. The default CA file already in the image is byte-identical
+to the CA used for this collection. If the CA changes, provision it
+independently of the archive and set its file path below. Check the combined
+size of all Secret Files against the service's available quota before upload.
+
+Set these values together, using the decoded archive's SHA-256 from
+`bundle-report.json` in both places that require it.
+
+```text
+FYP_CLOUD_STATE_DIR=/tmp/fyp-cloud
+FYP_STRICT_FORECAST_BUNDLE_FILE=/etc/secrets/strict-forecast.tar.xz.b64
+FYP_STRICT_FORECAST_BUNDLE_SHA256=<archive-sha256>
+FYP_STRICT_FORECAST_CONFIG=/tmp/fyp-cloud/strict-forecast/<archive-sha256>/strict-forecast.json
+FYP_STRICT_FORECAST_COLLECTOR_PUBLIC_KEY_FILE=/etc/secrets/strict-source-collector-public.pem
+FYP_STRICT_FORECAST_CA_BUNDLE_FILE=/app/cloud_src/ca-bundle.pem
+```
+
+The server validates the compressed SHA-256 and the inventory before
+publishing the recovered files under the digest-named runtime directory.
+Startup verifies an existing restore before reusing it. The manifest loads
+after restoration and reads both trust files outside the recovered directory.
+Changing the bundle selects a new runtime subdirectory. The service performs
+the same restore when Render replaces an instance or clears its filesystem.
+The existing direct-manifest path remains available when both bundle settings
+are absent.
+
+For native Windows acceptance, keep the writable state path short enough for
+the archive's nested filenames and digest subdirectory.
+
+This restore needs no new database migration. Keep the existing Render
+database, administrator and provider settings. Leave
+`FYP_STRICT_FORECAST_OFFLINE_SCHEDULE` unset on Render so the homepage
+and administrator refresh keep using the accepted schedule store.
