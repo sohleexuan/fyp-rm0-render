@@ -39,13 +39,17 @@ export type ResultLinkReceipt={schema_version:'development-result-link-v1';commi
   record_id:string;provider_match_id:number;result_id:string|null;conflict_id:string|null;result_status:ResultStatus};
 export type HistoryOptions={matches:{provider_match_id:number;label:string}[];teams:{provider_id:number;name:string}[]};
 export type HistoryItem={record_id:string;execution_id:string;provider_match_id:number;saved_at_utc:string;generated_at_utc:string;result_status:ResultStatus;content_sha256:string;fixture:UpcomingFixture;
-  evidence_kind:'synthetic_test'|'selected_model_execution'|'unknown';state:'complete'|'partial';mode:'development_preview';publishable:false};
+  evidence_kind:'synthetic_test'|'selected_model_execution'|'local_strict_prediction'|'unknown';state:'complete'|'partial';mode:'development_preview';publishable:false};
+type LocalStrictPrediction={schema_version:'local-strict-prediction-record-v1';snapshot_checks_passed:true;input_cutoff_utc:string;
+  feature_snapshot_sha256:string;execution_started_at_utc:string;execution_completed_at_utc:string};
 export type HistoryList={schema_version:'development-preview-history-v1';page:number;page_size:number;total:number;has_more:boolean;sort:'saved_at_desc_record_id_desc';items:HistoryItem[];filters:HistoryFilters;filter_options:HistoryOptions};
 export type SavedRecord={record_id:string;execution_id:string;provider_match_id:number;saved_at_utc:string;result_status:ResultStatus;content_sha256:string;document:{
   schema_version:'development-preview-record-v1';mode:'development_preview';publishable:false;strict_snapshot_passed:false;evidence_kind:HistoryItem['evidence_kind'];
   fixture:UpcomingFixture;execution_id:string;preview:Preview;input:{revision:string;feature_names:string[];feature_values:(number|null)[];missing_features:string[];dataset_version:string;configuration_version:string;feature_snapshot_sha256:string};
   version_association?:unknown;
-  models:Record<string,{model_id:string;artifact_sha256:string|null;artifact_evidence:string;processing:string;source:string}>}};
+  local_strict_prediction?:LocalStrictPrediction;
+  models:Record<string,{model_id:string;artifact_sha256:string|null;artifact_evidence:string;processing:string;source:string;
+    version_id?:string;model_version_id?:string}>}};
 function identifiers(d:Record<string,unknown>){ensure(typeof d.record_id==='string'&&UUID.test(d.record_id)&&typeof d.execution_id==='string'&&UUID.test(d.execution_id));instant(d.saved_at_utc);ensure(typeof d.content_sha256==='string'&&SHA.test(d.content_sha256)&&Number.isSafeInteger(d.provider_match_id));}
 export function parseReceipt(value:unknown,match:number,execution:string):SaveReceipt {
   const d=object(value);identifiers(d);ensure(d.schema_version==='development-preview-save-v1'&&d.committed===true&&['saved','already_saved'].includes(d.state as string)
@@ -117,7 +121,8 @@ export function parseHistory(value:unknown,page:number,filters:HistoryFilters={m
     ensure(row.provider_match_id===f.provider_match_id&&(!filters.match_id||f.provider_match_id===filters.match_id)
       &&(!filters.team_id||[f.home_team.provider_id,f.away_team.provider_id].includes(filters.team_id))&&Date.parse(row.generated_at_utc)<=Date.parse(row.saved_at_utc as string));
     ensure(row.mode==='development_preview'&&row.publishable===false
-    &&['synthetic_test','selected_model_execution','unknown'].includes(row.evidence_kind as string)&&['complete','partial'].includes(row.state as string));}
+    &&['synthetic_test','selected_model_execution','local_strict_prediction','unknown'].includes(row.evidence_kind as string)&&['complete','partial'].includes(row.state as string));
+    if(row.evidence_kind==='local_strict_prediction')ensure(row.state==='complete');}
   ensure(d.has_more===((d.page as number)*10<(d.total as number)));return d as unknown as HistoryList;
 }
 export function parseSavedRecord(value:unknown,expected:string):SavedRecord {
@@ -127,7 +132,23 @@ export function parseSavedRecord(value:unknown,expected:string):SavedRecord {
   const p=parsePreview(doc.preview,f);ensure(p.execution_id===d.execution_id&&['complete','partial'].includes(p.state)&&Date.parse(d.saved_at_utc as string)>=Date.parse(p.completed_at_utc!)&&Date.parse(d.saved_at_utc as string)<Date.parse(f.kickoff_at_utc!));
   const input=object(doc.input);ensure(JSON.stringify(input.feature_names)===JSON.stringify(FEATURE_NAMES)&&Array.isArray(input.feature_values)&&input.feature_values.length===27
     &&input.feature_values.every(v=>v===null||typeof v==='number'&&Number.isFinite(v))&&JSON.stringify(input.missing_features)===JSON.stringify(FEATURE_NAMES.filter((_,i)=>(input.feature_values as unknown[])[i]===null)));
-  ensure(['synthetic_test','selected_model_execution','unknown'].includes(doc.evidence_kind as string));
+  ensure(['synthetic_test','selected_model_execution','local_strict_prediction','unknown'].includes(doc.evidence_kind as string));
+  const localStrict=doc.evidence_kind==='local_strict_prediction';
+  if(localStrict){
+    const strict=object(doc.local_strict_prediction);
+    ensure(strict.schema_version==='local-strict-prediction-record-v1'&&strict.snapshot_checks_passed===true
+      &&p.execution_scope==='local_strict_forecast'&&p.snapshot_checks_passed===true
+      &&strict.feature_snapshot_sha256===input.feature_snapshot_sha256&&strict.feature_snapshot_sha256===p.feature_snapshot_sha256
+      &&strict.input_cutoff_utc===p.input_cutoff_utc&&strict.execution_started_at_utc===p.started_at_utc
+      &&strict.execution_completed_at_utc===p.completed_at_utc&&p.state==='complete');
+    const pinned=object(object(doc.version_association).tasks);
+    for(const task of ['wdl','ou','goals']){
+      const model=object(object(doc.models)[task]);const version=object(pinned[task]);const binding=object(object(version.content).binding);
+      ensure(typeof model.version_id==='string'&&model.version_id===version.version_id
+        &&typeof model.model_version_id==='string'&&model.model_version_id===binding.model_version_id
+        &&model.artifact_evidence==='authenticated_at_execution');
+    }
+  }else ensure(doc.local_strict_prediction===undefined&&p.execution_scope===undefined);
   const models=object(doc.models);for(const task of ['wdl','ou','goals']){const m=object(models[task]);ensure(m.model_id===p.tasks![task as 'wdl'].model_id&&(m.artifact_sha256===null||typeof m.artifact_sha256==='string'&&SHA.test(m.artifact_sha256))&&typeof m.artifact_evidence==='string'&&typeof m.processing==='string'&&typeof m.source==='string');}
   return d as unknown as SavedRecord;
 }
@@ -139,6 +160,7 @@ const ERRORS:Record<string,string>={RESULT_LINKING_DISABLED:'Result linking is d
   RESULT_LINK_WRITE_FAILED:'The result-link transaction failed. Linking was not confirmed.',
   DEVELOPMENT_MODE_DISABLED:'Development history is disabled.',HISTORY_NOT_CONFIGURED:'The independent development history database is not configured.',
   HISTORY_WRITE_FAILED:'The database transaction failed. Saving was not confirmed.',HISTORY_READ_FAILED:'Development history could not be read.',HISTORY_RECORD_NOT_FOUND:'This development record was not found.',
+  HISTORY_STRICT_RECORD_INVALID:'The saved local strict forecast could not be verified against its retained input and model identities.',
   EXECUTION_NOT_HELD:'This execution is not held by the server. Generate a new development preview.',EXECUTION_NOT_COMPLETED:'This execution has not completed.',
   EXECUTION_CONTENT_CONFLICT:'The execution content conflicts with an existing immutable record. Nothing was overwritten.',EXECUTION_IDENTITY_CONFLICT:'The execution belongs to another match.',
   PREVIEW_NO_LONGER_SAVE_ELIGIBLE:'The preview inputs or fixture changed, or the data expired. Recheck and generate a new preview.',SAVE_NOT_BEFORE_KICKOFF:'First saving must complete before kickoff.',MODEL_SAVE_EVIDENCE_MISSING:'Model execution evidence is missing; saving is blocked.'};

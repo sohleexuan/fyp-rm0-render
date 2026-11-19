@@ -12,18 +12,23 @@ import {CurrentProcessingContext} from './CurrentProcessingContext';
 export function DevelopmentPreview({fixture,onInputsChanging,onRefreshed}:{fixture:UpcomingFixture;onInputsChanging:()=>void;onRefreshed:()=>Promise<void>}) {
   const [data,setData]=useState<Preview|null>(null); const [busy,setBusy]=useState(false); const [note,setNote]=useState('');
   const pending=useRef<AbortController|null>(null);
+  const strict=data?.execution_scope==='local_strict_forecast';
   const [saved,setSaved]=useState<SaveReceipt|null>(null);const [saving,setSaving]=useState(false);const [saveNote,setSaveNote]=useState('');
   useProtectedPreviewSession(data!==null||saved!==null,()=>{pending.current?.abort();setData(null);setSaved(null);setSaving(false);setBusy(false);setNote('Administrator session ended or could not be confirmed. Please sign in again.');setSaveNote('');});
   useEffect(()=>()=>{pending.current?.abort();},[]);
   useEffect(()=>{
-    if(!data?.data_fetched_at_utc || !fixture.kickoff_at_utc) return;
-    const deadline=Math.min(Date.parse(data.data_fetched_at_utc)+300_000,Date.parse(fixture.kickoff_at_utc));
-    const expire=()=>{pending.current?.abort();setData(null);setSaved(null);setSaving(false);setSaveNote('');setNote('The development preview is no longer current. Refresh data and recheck preparation.');};
+    const fetched=data?.data_fetched_at_utc;
+    if(!fixture.kickoff_at_utc || (!strict && !fetched)) return;
+    const kickoff=Date.parse(fixture.kickoff_at_utc);
+    const deadline=!strict && fetched ? Math.min(Date.parse(fetched)+300_000,kickoff) : kickoff;
+    const expire=()=>{pending.current?.abort();setData(null);setSaved(null);setSaving(false);setSaveNote('');setNote(strict
+      ? 'The match has started. The saved prediction is available in administrator history.'
+      : 'The development preview is no longer current. Refresh data and recheck preparation.');};
     const remaining=deadline-Date.now();
     if(remaining<=0) {expire();return;}
     const timer=window.setTimeout(expire,Math.min(remaining,2_147_483_647));
     return ()=>window.clearTimeout(timer);
-  },[data,fixture.kickoff_at_utc]);
+  },[data,fixture.kickoff_at_utc,strict]);
   async function action(refresh=false) {
     pending.current?.abort(); const controller=new AbortController(); pending.current=controller;
     setData(null);setSaved(null);setSaveNote('');setNote('');setBusy(true);
@@ -73,13 +78,13 @@ export function DevelopmentPreview({fixture,onInputsChanging,onRefreshed}:{fixtu
     <div className="view-navigation"><button type="button" disabled={busy||saving} onClick={()=>{void action(true);}}>Refresh data (admin)</button>
       <button type="button" disabled={busy||saving} onClick={()=>{void action();}}>Generate development preview</button></div>
     {(busy||note)&&<p role="status">{busy&&!note?'Contacting the development server…':note}</p>}
-    {data&&<CurrentPreviewLimitations key={`limitations-${data.execution_id??data.state}-${data.input_revision??'unknown'}`} fixture={fixture} data={data}/>}
+    {data&&!strict&&<CurrentPreviewLimitations key={`limitations-${data.execution_id??data.state}-${data.input_revision??'unknown'}`} fixture={fixture} data={data}/>}
     {data&&<PreviewOutput data={data}/>}
     {data&&<CurrentProcessingContext key={`processing-${fixture.provider_match_id}-${data.execution_id??data.state}-${data.input_revision??'unknown'}`} fixture={fixture} data={data}/>}
     {data&&(['complete','partial','save_failed'].includes(data.state))&&<div className="panel">
       {data.state==='save_failed'&&!saved&&<button type="button" disabled={saving||busy||!data.execution_id} onClick={()=>{void save();}}>{saving?'Saving development preview…':'Retry saving this execution'}</button>}
       <p role="status">{saveNote||(saving?'Saving… Waiting for the database commit.':saved?'Saved automatically. The database commit was confirmed.':'Database saving was not confirmed.')}</p>
-      {saved&&<p>Record {saved.record_id} · Saved {saved.saved_at_utc}. <a href={`?view=development-history&record=${saved.record_id}`}>View saved development preview</a></p>}
+      {saved&&<p>Record {saved.record_id} · Saved {saved.saved_at_utc}. <a href={`?view=development-history&record=${saved.record_id}`}>{strict?'View saved local strict prediction':'View saved development preview'}</a></p>}
     </div>}
   </section>;
 }

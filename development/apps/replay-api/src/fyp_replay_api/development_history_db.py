@@ -37,22 +37,28 @@ class HistoryDatabase:
     data_directory:Path
     secret_file:Path
     password:str=field(repr=False,default='')
+    allow_external_runtime:bool=False
 
     @classmethod
-    def load(cls,path):
-        raw=json.loads(Path(path).read_text(encoding='utf-8'))
+    def load(cls,path,*,allow_external_runtime=False):
+        configuration=Path(path).resolve()
+        raw=json.loads(configuration.read_text(encoding='utf-8'))
         if set(raw)!={'host','port','database','user','cluster_name','data_directory','secret_file','bin_directory'}:raise ValueError('INVALID_HISTORY_CONFIGURATION')
         if (raw['host'],raw['database'],raw['user'])!=('127.0.0.1',DATABASE,APP_ROLE):raise ValueError('ISOLATED_HISTORY_DATABASE_REQUIRED')
-        value=cls(raw['port'],raw['cluster_name'],Path(raw['data_directory']),Path(raw['secret_file']))
+        directory=(configuration.parent/Path(raw['data_directory'])).resolve()
+        secret=(configuration.parent/Path(raw['secret_file'])).resolve()
+        value=cls(raw['port'],raw['cluster_name'],directory,secret,allow_external_runtime=allow_external_runtime)
         value.validate()
         secrets=json.loads(protect(value.secret_file.read_bytes(),decrypt=True))
-        return cls(value.port,value.cluster_name,value.data_directory,value.secret_file,secrets['app'])
+        return cls(value.port,value.cluster_name,value.data_directory,value.secret_file,secrets['app'],allow_external_runtime)
 
     def validate(self):
         if type(self.port)is not int or not 1024<=self.port<=65535 or self.port==5440:raise ValueError('ISOLATED_HISTORY_PORT_REQUIRED')
         if not self.cluster_name.startswith('fyp-fr3-preview-'):raise ValueError('ISOLATED_HISTORY_CLUSTER_REQUIRED')
         runtime=(ROOT/'.runtime').resolve()
-        if runtime not in self.data_directory.resolve().parents or self.secret_file.resolve().parent!=self.data_directory.resolve().parent/'private':
+        directory=self.data_directory.resolve()
+        if ((not self.allow_external_runtime and runtime not in directory.parents) or
+                self.secret_file.resolve().parent!=directory.parent/'private'):
             raise ValueError('ISOLATED_HISTORY_DIRECTORY_REQUIRED')
 
     def connect(self):
@@ -88,6 +94,11 @@ def result_status():
 
 
 def validate_record_archive(document, database):
+    from .execution_processing import validate_local_strict_record
+    try:
+        validate_local_strict_record(document)
+    except (ValueError, TypeError, KeyError):
+        raise HistoryError('HISTORY_STRICT_RECORD_INVALID') from None
     binding = document.get('source_archive')
     if binding is None:
         return  # Older immutable records retain their original contents.

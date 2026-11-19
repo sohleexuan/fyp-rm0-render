@@ -17,6 +17,14 @@ export const PREVIEW_REASONS: Record<string,string> = {
   FIXTURE_NOT_UPCOMING:'The match is no longer in the upcoming schedule.', FIXTURE_IDENTITY_CHANGED:'The match identity changed. Refresh the fixture selection.',
   MATCH_CONDITIONS_BLOCKED:'Kickoff, match status or team mappings block this preview.', SCHEDULE_NOT_FRESH:'The schedule is stale. An administrator must explicitly refresh data.',
   INPUT_EVIDENCE_MISSING:'Server input evidence is missing.', INPUT_REFRESH_IN_PROGRESS:'Data refresh is running. Recheck after it completes.',
+  STRICT_INPUT_CHECKS_INCOMPLETE:'The local strict forecast requires passing snapshot, freshness, source authentication and model compatibility checks.',
+  STRICT_EXECUTION_TIME_INVALID:'The local execution times could not be verified before kickoff.',
+  STRICT_MODEL_OUTPUTS_INCOMPLETE:'The local strict forecast requires all three selected models to return a computed result.',
+  STRICT_MODEL_BINDING_UNVERIFIED:'The selected model versions or artifacts could not be verified for this execution.',
+  CONTROLLED_EXECUTION_NOT_AUTHORIZED:'Local controlled execution requires an authorized active model registry.',
+  PINNED_RUNNER_UNAVAILABLE:'The configured local runner cannot execute the selected model versions.',
+  PINNED_EXECUTION_BINDING_MISMATCH:'The worker returned an output that disagrees with the selected model version binding.',
+  STRICT_ARCHIVE_REFRESH_UNAVAILABLE:'The local strict forecast reads the retained archive. Refresh is unavailable from this page.',
   MODEL_RUNTIME_UNAVAILABLE:'The development model runtime is unavailable.', DEVELOPMENT_RUN_LIMIT:'The server development run limit has been reached.',
   DEVELOPMENT_GET_LIMIT:'The development provider request limit has been reached. No additional request was made.',
   PREVIEW_EXECUTION_FAILED:'The preview process failed or exceeded its time limit. No result is available.', ALL_TASKS_UNAVAILABLE:'All model tasks were unavailable.',
@@ -37,6 +45,7 @@ export type PreviewTask = {status:'computed'|'unavailable';model_id:string;proce
 export type Preview = {schema_version:'development-preview-v1';mode:'development_preview';provider_match_id:number;fixed_match_id?:number;selection_scope?:'supported_season_window';
   state:'disabled'|'idle'|'running'|'saving'|'save_failed'|'complete'|'partial'|'blocked'|'failed';reason_code:string|null;predictions_available:false;publishable:false;strict_snapshot_passed:false;
   checked_at_utc:string;execution_id?:string;input_revision?:string;data_fetched_at_utc?:string;completed_at_utc?:string;input_cutoff_utc?:string;missing_shot_features?:number;
+  execution_scope?:'local_strict_forecast';snapshot_checks_passed?:true;started_at_utc?:string;feature_snapshot_sha256?:string;
   tasks:Record<'wdl'|'ou'|'goals',PreviewTask>|null;
   save_receipt?:SaveReceipt;
   // Auxiliary evidence is independently validated by currentProcessing. Missing
@@ -62,8 +71,17 @@ export function parsePreview(value:unknown, fixture:UpcomingFixture): Preview {
       && object(selected.home_team).canonical_team_id===fixture.home_team.canonical_team_id && object(selected.away_team).canonical_team_id===fixture.away_team.canonical_team_id);
   }
   if(d.state==='complete'||d.state==='partial') {
-    instant(d.data_fetched_at_utc); instant(d.input_cutoff_utc); instant(d.completed_at_utc);
-    ensure(Date.parse(d.data_fetched_at_utc)<=Date.parse(d.input_cutoff_utc) && Date.parse(d.input_cutoff_utc)<=Date.parse(d.completed_at_utc)
+    instant(d.input_cutoff_utc); instant(d.completed_at_utc);
+    if(d.execution_scope==='local_strict_forecast'){
+      instant(d.started_at_utc);
+      ensure(d.state==='complete'&&d.snapshot_checks_passed===true&&typeof d.feature_snapshot_sha256==='string'
+        &&/^[a-f0-9]{64}$/.test(d.feature_snapshot_sha256)&&Date.parse(d.input_cutoff_utc)<=Date.parse(d.started_at_utc)
+        &&Date.parse(d.started_at_utc)<=Date.parse(d.completed_at_utc));
+    }else{
+      instant(d.data_fetched_at_utc);
+      ensure(Date.parse(d.data_fetched_at_utc)<=Date.parse(d.input_cutoff_utc));
+    }
+    ensure(Date.parse(d.input_cutoff_utc)<=Date.parse(d.completed_at_utc)
       && Date.parse(d.completed_at_utc)<=Date.parse(d.checked_at_utc) && fixture.kickoff_at_utc && Date.parse(d.checked_at_utc)<Date.parse(fixture.kickoff_at_utc));
     ensure(typeof d.input_revision==='string' && /^[a-f0-9]{64}$/.test(d.input_revision));
     ensure(Number.isInteger(d.missing_shot_features) && (d.missing_shot_features as number)>=0 && (d.missing_shot_features as number)<=4);

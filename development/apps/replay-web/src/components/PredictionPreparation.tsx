@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { CHECK_LABELS, getPreparation, LOCAL_CHECK_LABELS, PREPARATION_REASONS } from '../api/prediction-preparation';
+import { CAPTURE_LABELS, CHECK_LABELS, FRESHNESS_LABELS, getPreparation, LOCAL_CHECK_LABELS, MODEL_TASK_LABELS, PREPARATION_REASONS, SOURCE_LABELS } from '../api/prediction-preparation';
 import type { PreparationResponse } from '../api/prediction-preparation';
 import { CONDITION_REASONS, utcLabel } from '../api/upcoming';
 import type { UpcomingFixture } from '../api/upcoming';
@@ -54,10 +54,19 @@ export function PredictionPreparation({fixture,onInspect}: {fixture: UpcomingFix
     {loading ? <p role="status">Checking preparation with the server…</p>
       : failed ? <p role="alert">Preparation could not be reached or verified. No result is available. Retry the check, or refresh fixtures if the match has changed.</p>
       : data ? <>
-        <p role="status"><strong>{data.status === 'blocked' ? 'Preparation blocked' : 'Preparation incomplete'}</strong></p>
+        <p role="status"><strong>{{passed: 'Preparation passed', blocked: 'Preparation blocked', incomplete: 'Preparation incomplete'}[data.status]}</strong></p>
         <p className="small">Checked by server: <time dateTime={data.checked_at_utc}>{utcLabel(data.checked_at_utc)}</time>. Results apply at this check time.</p>
-        <p>{data.snapshot_checks_passed ? 'Snapshot contract and association checks passed. Freshness, source authenticity and model evidence remain unverified.' : 'Snapshot contract and association checks have not all passed.'}</p>
-        <p className="small">Evidence: {data.evidence_mode === 'synthetic_test' ? 'Synthetic test fixture — no real forecast evidence.' : data.evidence_mode === 'prospective_unverified' ? 'Prospective declarations — source authenticity unverified.' : 'No snapshot evidence supplied.'}</p>
+        <p>{data.snapshot_checks_passed ? 'Snapshot contract and association checks passed.' : 'Snapshot contract and association checks have not all passed.'}</p>
+        {data.strict_snapshot && <dl className="fixture-details" aria-label="Strict snapshot inputs">
+          <div><dt>Information cutoff</dt><dd>{utcLabel(data.strict_snapshot.information_cutoff_utc)}</dd></div>
+          {data.strict_snapshot.home_form_ppg_5 != null && <div><dt>Home points per game (last five)</dt><dd>{data.strict_snapshot.home_form_ppg_5.toFixed(1)}</dd></div>}
+          {data.strict_snapshot.away_form_ppg_5 != null && <div><dt>Away points per game (last five)</dt><dd>{data.strict_snapshot.away_form_ppg_5.toFixed(1)}</dd></div>}
+        </dl>}
+        <p className="small">{data.evidence_mode === 'synthetic_test' ? 'Synthetic test fixture.' : data.evidence_mode === 'prospective_unverified' ? 'Prospective input declarations.' : 'No snapshot evidence supplied.'}</p>
+        {data.score_archive && <p className="small">
+          Verified {data.score_archive.matches_verified} archived scores against {data.score_archive.capture_count} original captures.
+          {' '}{data.score_archive.missing_actual_full_time_utc} matches are missing actual full-time UTC.
+        </p>}
         {data.local_data && <section aria-label="Local data coverage">
           <h4>Local data coverage</h4>
           {data.local_data.current_season && <CurrentSeasonCoverage data={data.local_data.current_season}/>}
@@ -90,9 +99,38 @@ export function PredictionPreparation({fixture,onInspect}: {fixture: UpcomingFix
           const c = data.checks[key as keyof typeof data.checks]!;
           return <div key={key}><dt>{label}</dt><dd><strong>{LABELS[c.status]}</strong> — {PREPARATION_REASONS[c.reason_code][1]}</dd></div>;
         })}</dl>
+        {data.freshness_items && Object.keys(data.freshness_items).length > 0 && <section aria-label="Input freshness">
+          <h4>Input freshness</h4>
+          <dl className="fixture-details">{Object.entries(FRESHNESS_LABELS).map(([key, label]) => {
+            const item = data.freshness_items?.[key as keyof typeof FRESHNESS_LABELS];
+            return item && <div key={key}><dt>{label}</dt><dd><strong>{LABELS[item.status]}</strong>
+              <p>Revision: {LABELS[item.revision_status]} — {PREPARATION_REASONS[item.revision_reason_code][1]}</p>
+              <p>Policy: {LABELS[item.policy_status]} — {PREPARATION_REASONS[item.policy_reason_code][1]}</p>
+            </dd></div>;
+          })}</dl>
+        </section>}
+        {data.source_authentication_items && Object.keys(data.source_authentication_items).length > 0 && <section aria-label="Source authentication evidence">
+          <h4>Source authentication evidence</h4>
+          <dl className="fixture-details">{Object.entries(SOURCE_LABELS).map(([source, label]) => {
+            const item = data.source_authentication_items?.[source as keyof typeof SOURCE_LABELS];
+            return item && <div key={source}><dt>{label}</dt><dd><strong>{LABELS[item.status]}</strong>
+              <ul>{item.evidence.map(receipt => <li key={receipt.role}>
+                {CAPTURE_LABELS[receipt.role]} · <code>{receipt.capture_id}</code>
+                <p>{LABELS[receipt.status]} — {PREPARATION_REASONS[receipt.reason_code][1]}</p>
+              </li>)}</ul>
+            </dd></div>;
+          })}</dl>
+        </section>}
+        {data.model_tasks && Object.keys(data.model_tasks).length > 0 && <section aria-label="Model tasks">
+          <h4>Model tasks</h4>
+          <dl className="fixture-details">{Object.entries(MODEL_TASK_LABELS).map(([task, label]) => {
+            const c = data.model_tasks?.[task as keyof typeof MODEL_TASK_LABELS];
+            return c && <div key={task}><dt>{label}</dt><dd><strong>{LABELS[c.status]}</strong> — {PREPARATION_REASONS[c.reason_code][1]}</dd></div>;
+          })}</dl>
+        </section>}
         <CurrentPreparationLimitations key={`limitations-${JSON.stringify([data.prepared_input?.feature_snapshot_id,data.prepared_input?.feature_snapshot_sha256,data.prepared_input?.configuration_version])}`} fixture={fixture} preparation={data}/>
         <CurrentTeamComparison key={JSON.stringify([data.prepared_input?.feature_snapshot_id,data.prepared_input?.feature_snapshot_sha256,data.prepared_input?.dataset_version,data.prepared_input?.configuration_version,data.prepared_input?.fixture_revision])} fixture={fixture} preparation={data}/>
       </> : <p role="status">Preparation has not been checked for this selection.</p>}
-    <p className="small"><strong>Predictions unavailable.</strong> Ordinary prediction generation and formal saving remain disabled. A passed check does not enable a forecast. Ordinary prediction dispatch remains disabled. Development previews use a separate local boundary.</p>
+    <p className="small"><strong>Formal inference disabled.</strong> Local administrator execution has its own controls.</p>
   </section>;
 }

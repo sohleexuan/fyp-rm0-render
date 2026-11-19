@@ -120,6 +120,7 @@ class SavedShapService:
     def _binding_scope(self, record_id, task, history):
         require(task in TASKS, 'EXPLANATION_TASK_INVALID')
         record = deepcopy(history.detail(record_id))
+        require(record['record_id'] == record_id, 'SAVED_RECORD_BINDING_MISMATCH')
         pin = record['document'].get('version_association')
         require(pin is not None, 'SAVED_VERSION_BINDING_MISSING')
         # Validate all record/pin/model fields even when a background is absent.

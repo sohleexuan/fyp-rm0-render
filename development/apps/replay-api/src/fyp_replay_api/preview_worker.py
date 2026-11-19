@@ -128,9 +128,11 @@ def execute(request,pin,policy):
     faulthandler.dump_traceback_later(30)
     tools=scientific_tools();snapshot=execution_snapshot(request,tools)
     with loaded_runtime(tools,pin,policy) as held:
+        started = utc_now()
         result=held.runtime.run(snapshot,clock=utc_now)
     faulthandler.cancel_dump_traceback_later()
     response=execution_response(request,pin,tools,held,result)
+    response['started_at_utc'] = started.isoformat()
     print(json.dumps(response,allow_nan=False))
 
 
@@ -219,8 +221,10 @@ def execute_prepared(prepare,pin,policy,request_path,stream):
             request=read_go(stream,prepare['nonce'],pin)
             faulthandler.dump_traceback_later(30)
             snapshot=execution_snapshot(request,tools)
+            started = utc_now()
             result=held.runtime.run(snapshot,clock=utc_now)
         response=execution_response(request,pin,tools,held,result,prepared=True)
+        response['started_at_utc'] = started.isoformat()
         print(json.dumps(response,allow_nan=False))
     finally:
         faulthandler.cancel_dump_traceback_later()

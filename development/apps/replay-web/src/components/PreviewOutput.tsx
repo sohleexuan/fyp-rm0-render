@@ -4,11 +4,15 @@ import {GoalDistributionTable} from './GoalDistributionTable';
 const pct=(p:number)=>`${(p*100).toFixed(2)}%`;
 export function PreviewOutput({data,historical=false}:{data:Preview;historical?:boolean}) {
   if(data.state!=='complete'&&data.state!=='partial')return null;
+  const strict=data.execution_scope==='local_strict_forecast';
   return <>
 
-      <p><strong>{historical?'Saved development preview':data.state==='partial'?'Partial development preview':'Development preview ready'}</strong> · Not publishable</p>
-      <p className="small">Data acquired: {utcLabel(data.data_fetched_at_utc!)}. Input cutoff: {utcLabel(data.input_cutoff_utc!)}. Completed: {utcLabel(data.completed_at_utc!)}.</p>
-      <p className="small">The application input policy passed. The original strict snapshot contract has not passed. Independent coverage, actual completion times and original publication remain unverified.</p>
+      <p><strong>{strict?'Local strict forecast':historical?'Saved development preview':data.state==='partial'?'Partial development preview':'Development preview ready'}</strong> · Not publishable</p>
+      {!strict&&<>
+        <p className="small">Data acquired: {utcLabel(data.data_fetched_at_utc!)}. Input cutoff: {utcLabel(data.input_cutoff_utc!)}. Completed: {utcLabel(data.completed_at_utc!)}.</p>
+        <p className="small">The application input policy passed. The original strict snapshot contract has not passed. Independent coverage, actual completion times and original publication remain unverified.</p>
+      </>}
+      {strict&&!historical&&<p className="small">Input cutoff {data.input_cutoff_utc}. Started {data.started_at_utc}. Completed {data.completed_at_utc}.</p>}
       {historical&&<p className="small">{data.missing_shot_features} shot features are missing. The existing fitted model preprocessing handled missing values; raw inputs were not zero-filled or refitted.</p>}
       {(['wdl','ou','goals'] as const).map(task=>{
         const value=data.tasks![task];

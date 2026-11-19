@@ -23,7 +23,7 @@ export function SavedExplanation({record,task}:{record:SavedRecord;task:SavedExp
   const name=SAVED_EXPLANATION_NAMES[task],e=data?.explanation;
   const factors=e?poissonLocalFactors(e.local.features,axis):null;
   return <section className="wdl-explanation" aria-label={`Saved ${name} version-bound explanation`}>
-    <div className="wdl-explanation-heading"><div><p className="section-label">FR24–26 / SAVED {name} SHAP</p><h4>{name} explanation for this saved prediction</h4></div><strong>Development preview / Not publishable</strong></div>
+    <div className="wdl-explanation-heading"><div><p className="section-label">FR24–26 / SAVED {name} SHAP</p><h4>{name} explanation for this saved prediction</h4></div><strong>{record.document.local_strict_prediction ? 'Local strict forecast' : 'Development preview'} / Not publishable</strong></div>
     <p>Read or explicitly compute an explanation for this prediction’s saved model version and input snapshot. Computation uses its matching retained background; the original prediction stays unchanged.</p>
     <button type="button" disabled={loading} onClick={()=>void load()}>{loading?`Checking saved ${name} explanation…`:`Check saved ${name} explanation`}</button>
     {data?.compute_enabled&&data.state!=='available'&&<button type="button" disabled={loading} onClick={()=>void load(true)}>Compute saved {name} explanation</button>}

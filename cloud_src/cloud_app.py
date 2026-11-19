@@ -8,7 +8,7 @@ from contextlib import asynccontextmanager
 import hashlib
 import json
 import os
-from pathlib import Path, PureWindowsPath
+from pathlib import Path
 import shutil
 import time
 
@@ -42,15 +42,12 @@ from fyp_replay_api.poisson_training import PoissonTrainingService
 from fyp_replay_api.poisson_training_contract import selected_plan as selected_poisson_plan
 from fyp_replay_api.candidate_handoff import CandidateHandoffService
 
-from cloud_db import configured_store
+from cloud_db import LOCAL_HISTORY_CONFIG_ENV, configured_store
 from cloud_shap import NeonSavedShapService
 from cloud_workers import build_retained_control, CloudPreviewProcess, CloudSavedShapProcess
 
 DEVELOPMENT = Path(fyp_replay_api.__file__).resolve().parents[4]
 ORIGINAL = DEVELOPMENT.parent / 'fyp'
-BACKGROUND_INVENTORY_SHA256 = 'd5e34ffa5ac1ca14b93f311816212423bae08cd382c9c93d4d65f8a87fb49e32'
-BACKGROUND_DIRECTORY = '.fr24-26-real-acceptance-preparation-20261031-01'
-BACKGROUND_KEYS = frozenset(('wdl-B', 'ou-B', 'goals-B'))
 
 
 def cgroup_stats():
@@ -104,9 +101,9 @@ def cgroup_stats():
     return {'cgroup_version': 1, 'cpu': cpu, 'memory': memory}
 
 
-def hosted_admin(settings, control):
+def hosted_admin(settings, control, *, local_isolated=False, archive_mode=False):
     """Original admin handlers under the explicit hosted composition policy."""
-    if type(settings) is not AdminSettings or settings.loopback_http:
+    if type(settings) is not AdminSettings or settings.loopback_http != local_isolated:
         raise ValueError('CLOUD_HTTPS_AUTHENTICATION_REQUIRED')
     settings.validate()
     if (not control.enabled or control.activation_authorized or not control.execution_authorized
@@ -127,7 +124,11 @@ def hosted_admin(settings, control):
                   docs_url=None, redoc_url=None, openapi_url=None, lifespan=lifespan)
     app.state.auth = AuthService(settings, time.monotonic)
     app.state.data_sources = DataSourceService(ORIGINAL)
-    app.state.source_availability = SourceAvailabilityService()
+    def archived_probe(_requested):
+        return 'unknown', 'NOT_CONFIGURED', None
+
+    app.state.source_availability = SourceAvailabilityService(
+        probes=dict.fromkeys(SOURCES, archived_probe) if archive_mode else None)
     app.state.validation_warnings = ValidationWarningService(ORIGINAL)
     app.state.model_versions = ModelVersionService(ORIGINAL)
     app.state.model_application = None
@@ -198,7 +199,13 @@ def hosted_admin(settings, control):
 
     @admin.get('/runtime-stats')
     def runtime_stats():
-        return cgroup_stats()
+        stats = cgroup_stats()
+        if archive_mode:
+            probes = app.state.source_availability.status()['sources']
+            provider = app.state.upcoming_service.provider
+            stats.update(source_mode='archive', archive_reads=provider.local_reads,
+                         provider_requests=sum(probe['requests_made'] for probe in probes))
+        return stats
 
     @admin.get('/data-sources')
     def data_sources(request: Request):
@@ -312,32 +319,8 @@ def hosted_admin(settings, control):
 
 def background_references():
     """Relocate the three pinned background files while preserving their bytes."""
-    from fyp_replay_api.saved_shap import BackgroundReference
-
-    preparation = DEVELOPMENT / BACKGROUND_DIRECTORY
-    raw = (preparation / 'backgrounds/inventory.json').read_bytes()
-    if hashlib.sha256(raw).hexdigest() != BACKGROUND_INVENTORY_SHA256:
-        raise ValueError('CLOUD_BACKGROUND_INVENTORY_CHANGED')
-    original_root = PureWindowsPath(
-        r'C:\Users\Admin\Documents\ChatGPT\fyp-fr4-favourites-dev-20261016-01'
-    )
-    references = {}
-    selected = set()
-    for entry in json.loads(raw)['composition_entries']:
-        if entry['key'] not in BACKGROUND_KEYS:
-            continue
-        values = dict(entry['BackgroundReference'])
-        for field in ('path', 'operands_path', 'roster_path'):
-            relative = PureWindowsPath(values[field]).relative_to(original_root)
-            path = DEVELOPMENT.joinpath(*relative.parts).resolve()
-            if not path.is_relative_to(preparation.resolve()):
-                raise ValueError('CLOUD_BACKGROUND_PATH_INVALID')
-            values[field] = path
-        references[(entry['task'], entry['version_content_sha256'])] = BackgroundReference(**values)
-        selected.add(entry['key'])
-    if selected != BACKGROUND_KEYS or len(references) != 3:
-        raise ValueError('CLOUD_BACKGROUND_SCOPE_INVALID')
-    return references
+    from fyp_replay_api.retained_shap_backgrounds import background_references as retained_background_references
+    return retained_background_references(DEVELOPMENT)
 
 
 class HistoricalReplayRouter:
@@ -374,70 +357,84 @@ def create_app():
     from fyp_replay_api.ou_shap_display import OuShapDisplayService, router as ou_shap_router
     from fyp_replay_api.poisson_shap_display import PoissonShapDisplayService, router as goals_shap_router
     from fyp_replay_api.prediction_inference import router as closed_inference_router
-    from fyp_replay_api.prediction_preparation import PreparationService, router as preparation_router
+    from fyp_replay_api.prediction_preparation import PreparationService, registered_model_check, router as preparation_router
     from fyp_replay_api.public_predictions import (
         PublicPredictionService, PublicForecastService, router as public_router, forecast_router,
     )
     from fyp_replay_api.saved_shap import router as saved_shap_router
     from fyp_replay_api.result_linking import CachedFinalResults, ResultLinkService
+    from fyp_replay_api.strict_history import StrictHistoryReader
+    from fyp_replay_api.strict_release_config import configured_strict_source
     from fyp_replay_api.upcoming import (
         FootballDataClient, router as schedule_router, utc_now,
     )
     from fyp_replay_api.wdl_shap_display import ShapDisplayService, router as wdl_shap_router
 
+    strict = configured_strict_source()
     settings = AdminSettings.from_environment()
+    local_isolated = bool(os.environ.get(LOCAL_HISTORY_CONFIG_ENV))
+    if local_isolated and (strict is None or not settings.loopback_http):
+        raise ValueError('CLOUD_LOCAL_DATABASE_REQUIRES_STRICT_LOOPBACK')
     control = build_retained_control(DEVELOPMENT)
-    app = hosted_admin(settings, control)
+    app = hosted_admin(settings, control, local_isolated=local_isolated, archive_mode=strict is not None)
     config = load_config()
     state_directory = Path(os.environ.get('FYP_CLOUD_STATE_DIR', '/tmp/fyp-cloud'))
     if not state_directory.is_absolute():
         raise ValueError('CLOUD_STATE_DIRECTORY_MUST_BE_ABSOLUTE')
     schedule_directory = state_directory / 'schedule'
     schedule_directory.mkdir(parents=True, exist_ok=True)
-    original_cache = DEVELOPMENT / config.value['schedule_cache']
-    from cloud_schedule import PostgresScheduleSnapshots
-    from fyp_replay_api.source_archive import ArchivedSeasonClient, PostgresSourceArchive
     history_store = configured_store()
-    snapshots = PostgresScheduleSnapshots(history_store.database, clock=utc_now)
-    source_archive = PostgresSourceArchive(history_store.database, clock=utc_now)
-    client = ArchivedSeasonClient(
-        FootballDataClient(os.environ.get('FOOTBALL_DATA_API_KEY'), max_requests=2),
-        source_archive, clock=utc_now,
+    if strict is None:
+        original_cache = DEVELOPMENT / config.value['schedule_cache']
+        from cloud_schedule import PostgresScheduleSnapshots
+        from fyp_replay_api.source_archive import ArchivedSeasonClient, PostgresSourceArchive
+
+        snapshots = PostgresScheduleSnapshots(history_store.database, clock=utc_now)
+        source_archive = PostgresSourceArchive(history_store.database, clock=utc_now)
+        client = ArchivedSeasonClient(
+            FootballDataClient(os.environ.get('FOOTBALL_DATA_API_KEY'), max_requests=2),
+            source_archive, clock=utc_now,
+        )
+        results = CurrentSeasonResults(client, schedule_directory, utc_now, refresh_on_read=False,
+                                       snapshot_store=snapshots)
+        # Only the separately recorded accepted inventory can replace the packaged fallback.
+        capture = snapshots.latest(2502, now=utc_now(), aliases=results.aliases)
+        if capture is None:
+            capture = json.loads((original_cache / 'season-2502.json').read_bytes())
+            log = schedule_directory / 'fetch-log.jsonl'
+            if not log.exists() and (original_cache / 'fetch-log.jsonl').is_file():
+                shutil.copyfile(original_cache / 'fetch-log.jsonl', log)
+        anchor = results.restore(capture).summary
+        schedule = ObservedSchedule(results, anchor, utc_now)
+        reader = LocalHistoryReader(
+            utc_now,
+            LocalHistorySettings(
+                DEVELOPMENT / 'apps/replay-api/config/provider-history-base.csv',
+                ORIGINAL / 'data/processed/increment1-v1/configuration.json',
+            ),
+            current_results=results,
+            source_archive=source_archive,
+        )
+    else:
+        schedule = strict.offline_schedule(clock=utc_now)
+        reader = StrictHistoryReader(utc_now, strict)
+    preparation = PreparationService(schedule, reader, prepared_input_enabled=strict is None,
+                                     model_check=registered_model_check(control, ORIGINAL))
+    runner = CloudPreviewProcess(DEVELOPMENT, work_directory=state_directory / 'workers')
+    preview = PreviewService(
+        schedule, reader, enabled=True, runner=runner, model_control=control, max_runs=2,
+        strict_preflight=preparation.admit_local_strict if strict is not None else None,
     )
-    results = CurrentSeasonResults(client, schedule_directory, utc_now, refresh_on_read=False,
-                                   snapshot_store=snapshots)
-    # Source captures include rejected acquisitions. Only the separately recorded
-    # accepted inventory is eligible to replace the packaged startup fallback.
-    capture = snapshots.latest(2502, now=utc_now(), aliases=results.aliases)
-    if capture is None:
-        capture = json.loads((original_cache / 'season-2502.json').read_bytes())
-        log = schedule_directory / 'fetch-log.jsonl'
-        if not log.exists() and (original_cache / 'fetch-log.jsonl').is_file():
-            shutil.copyfile(original_cache / 'fetch-log.jsonl', log)
-    # Only season identity is needed as the anchor, even after the final round.
-    anchor = results.restore(capture).summary
-    schedule = ObservedSchedule(results, anchor, utc_now)
-    reader = LocalHistoryReader(
-        utc_now,
-        LocalHistorySettings(
-            DEVELOPMENT / 'apps/replay-api/config/provider-history-base.csv',
-            ORIGINAL / 'data/processed/increment1-v1/configuration.json',
-        ),
-        current_results=results,
-        source_archive=source_archive,
-    )
-    runner = CloudPreviewProcess(DEVELOPMENT)
-    preview = PreviewService(schedule, reader, enabled=True, runner=runner, model_control=control, max_runs=2)
     history = HistoryService(True, history_store, preview, read_enabled=True)
     preview.history_service = history
     saved_shap = NeonSavedShapService(
         DEVELOPMENT, database=history_store.database, directory=state_directory / 'saved-shap-results',
         backgrounds=background_references(), enabled=True, authorized=True,
-        runner_factory=CloudSavedShapProcess,
+        runner_factory=lambda root: CloudSavedShapProcess(root, work_directory=state_directory / 'workers'),
     )
     calibration = CalibrationService(root=ORIGINAL, enabled=True)
     app.state.upcoming_service = schedule
-    app.state.preparation_service = PreparationService(schedule, reader, prepared_input_enabled=True)
+    app.state.preparation_service = preparation
     app.state.development_preview = preview
     app.state.development_history = history
     app.state.result_linking = ResultLinkService(history_store, CachedFinalResults(schedule_directory))

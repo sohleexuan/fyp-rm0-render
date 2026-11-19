@@ -5,6 +5,7 @@ import math
 from uuid import UUID
 
 from .controlled_models import digest, sha, verify_pin
+from .execution_processing import LOCAL_STRICT_RECORD, validate_local_strict_record
 
 TASKS = ('wdl', 'ou', 'goals')
 ATOL = 1e-10
@@ -83,7 +84,8 @@ def record_binding(record, task, background_sha256):
     version = pin['tasks'][task]
     scope = version_scope(task, version)
     model, output = doc['models'][task], doc['preview']['tasks'][task]
-    require(doc['evidence_kind'] in ('selected_model_execution', 'synthetic_test') and
+    strict = doc['evidence_kind'] == LOCAL_STRICT_RECORD
+    require((strict or doc['evidence_kind'] in ('selected_model_execution', 'synthetic_test')) and
             model['artifact_evidence'] == 'authenticated_at_execution' and
             model['artifact_sha256'] == scope['artifact_sha256'] and
             model['model_id'] == output['model_id'] == version['content']['binding']['configuration_id'] and
@@ -100,6 +102,14 @@ def record_binding(record, task, background_sha256):
             data['configuration_version'] == version['content']['feature_configuration']['input_configuration_version'] and
             set(version['content']['feature_configuration']['raw_features']) <= set(names),
             'SAVED_INPUT_INCOMPATIBLE')
+    if strict or LOCAL_STRICT_RECORD in doc:
+        # Apply the same checks to the DB document, the worker's copy and a retained
+        # explanation read. The saved document digest seals these fields together.
+        require(strict and doc['preview'].get('fixture') == doc['fixture'], 'SAVED_RECORD_BINDING_MISMATCH')
+        try:
+            validate_local_strict_record(doc)
+        except (AttributeError, KeyError, TypeError, ValueError):
+            raise Unavailable('SAVED_RECORD_BINDING_MISMATCH') from None
     require(instant(record['saved_at_utc']) >= instant(doc['preview']['completed_at_utc']), 'EXPLANATION_TIME_INVALID')
     return dict(**scope, record_id=record['record_id'], execution_id=record['execution_id'],
                 provider_match_id=record['provider_match_id'], saved_document_sha256=record['content_sha256'],

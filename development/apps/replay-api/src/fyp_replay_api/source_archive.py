@@ -347,13 +347,14 @@ def _mapping_from_snapshot(value):
     return aliases
 
 
-def _csv_rows(raw, aliases, year, limit):
+def _csv_match_rows(raw, aliases, year, *, required=()):
+    """Identify each league fixture independently of its score or statistics."""
     from datetime import date
 
     reader = csv.DictReader(io.StringIO(raw.decode('utf-8-sig'), newline=''))
-    required = {'Div', 'Date', 'HomeTeam', 'AwayTeam', 'FTHG', 'FTAG'}
-    _require(reader.fieldnames is not None and required <= set(reader.fieldnames), 'SOURCE_CSV_COLUMNS_INVALID')
-    rows = {}
+    columns = {'Div', 'Date', 'HomeTeam', 'AwayTeam', *required}
+    _require(reader.fieldnames is not None and columns <= set(reader.fieldnames), 'SOURCE_CSV_COLUMNS_INVALID')
+    seen = set()
     for position, row in enumerate(reader, start=2):
         if not any(value for value in row.values()):
             continue
@@ -366,15 +367,27 @@ def _csv_rows(raw, aliases, year, limit):
             home = _csv_name(row['HomeTeam'], aliases)
             away = _csv_name(row['AwayTeam'], aliases)
             _require(home != away, 'SOURCE_CSV_TEAM_MAPPING_INVALID')
-            _require(re.fullmatch('[0-9]+', row['FTHG']) is not None
-                     and re.fullmatch('[0-9]+', row['FTAG']) is not None, 'SOURCE_CSV_SCORE_INVALID')
-            score = (int(row['FTHG']), int(row['FTAG']))
-            _require(max(score) <= 100, 'SOURCE_CSV_SCORE_INVALID')
             key = (day.isoformat(), home, away)
-            _require(key not in rows, 'SOURCE_CSV_DUPLICATE_MATCH')
-            rows[key] = {'score': score, 'row_sha256': _digest(row), 'source_row': position}
-        except (ValueError, TypeError, KeyError):
+            _require(key not in seen, 'SOURCE_CSV_DUPLICATE_MATCH')
+            seen.add(key)
+        except (ValueError, TypeError, KeyError, AttributeError):
             raise SourceArchiveError('SOURCE_CSV_ROW_INVALID') from None
+        yield key, position, row
+
+
+def _csv_score(row):
+    try:
+        _require(all(re.fullmatch('[0-9]+', row[key]) for key in ('FTHG', 'FTAG')))
+        score = (int(row['FTHG']), int(row['FTAG']))
+        _require(max(score) <= 100)
+        return score
+    except (ValueError, TypeError, KeyError):
+        raise SourceArchiveError('SOURCE_CSV_ROW_INVALID') from None
+
+
+def _csv_rows(raw, aliases, year, limit):
+    rows = {key: {'score': _csv_score(row), 'row_sha256': _digest(row), 'source_row': position}
+            for key, position, row in _csv_match_rows(raw, aliases, year, required=('FTHG', 'FTAG'))}
     return {key: value for key, value in rows.items() if key[0] < limit.isoformat()}
 
 

@@ -1,0 +1,256 @@
+"""Build strict inputs from one accepted local collection; never fetch on a page read."""
+from contextlib import closing
+from datetime import datetime, timezone
+from functools import partial
+import hashlib
+import json
+import os
+from pathlib import Path
+import sqlite3
+
+from epl_prediction.features import build_feature_snapshot
+from epl_prediction.serialization import content_sha256
+
+from .archive_authentication import bound_inventory
+from .completed_score_archive import CompletedArchiveSource, COMPLETION_FILTERS, GAP_FILTERS, ODDS_NAMES
+from .local_history import _configuration
+from .source_archive import API_SOURCE, CSV_SOURCE, _canonical, _digest, _fixture_info, _require, _utc
+from .strict_score_archive import ArchivedScoreSource, ArchivedScoreEvidence, INITIAL_API, INITIAL_CSV
+from .transport_proof import TransportVerifier, load_proof, read_capture
+from .upcoming import UpcomingService, load_aliases, team, utc_now
+
+
+def _packet(cycle, role, source, endpoint, params):
+    receipt, raw = read_capture(cycle, role)
+    _require(receipt['source'] == source and receipt['role'] == role and receipt['endpoint'] == endpoint
+             and receipt['parameters'] == {k: str(v) for k, v in params.items()}, 'COLLECTED_REQUEST_MISMATCH')
+    _require(receipt['http_status'] == 200 or (role == 'coverage_gap' and receipt['http_status'] == 404),
+             'COLLECTED_HTTP_STATUS_INVALID')
+    return receipt, raw
+
+
+def _score_packets(cycle, year):
+    api, api_raw = _packet(cycle, 'season_fixtures', API_SOURCE,
+                           'https://api.football-data.org/v4/competitions/PL/matches', {'season': year})
+    csv, csv_raw = _packet(cycle, 'season_results_csv', CSV_SOURCE,
+                           f'https://football-data.co.uk/mmz4281/{year % 100:02d}{(year + 1) % 100:02d}/E0.csv', {})
+    return {INITIAL_API: api, INITIAL_CSV: csv}, {INITIAL_API: json.loads(api_raw), INITIAL_CSV: csv_raw}
+
+
+def _odds_packets(cycle):
+    endpoint = 'https://api.oddspapi.io/v4/fixtures'
+    completion, raw = _packet(cycle, 'historical_completions', 'oddspapi', endpoint, COMPLETION_FILTERS)
+    gap, gap_raw = _packet(cycle, 'coverage_gap', 'oddspapi', endpoint, GAP_FILTERS)
+    empty = json.loads(gap_raw)
+    if gap['http_status'] == 404:
+        _require(isinstance(empty, dict) and empty.get('error', {}).get('code') == 'FIXTURE_NOT_FOUND',
+                 'COVERAGE_GAP_RESPONSE_INVALID')
+    else:
+        _require(empty == [], 'COVERAGE_GAP_NOT_EMPTY')
+    rows = json.loads(raw)
+    _require(type(rows) is list and len({r['fixtureId'] for r in rows}) == len(rows),
+             'COMPLETION_VERSIONS_MISMATCH')
+    return completion, rows, gap
+
+
+def _accepted(history_directory):
+    uri = (Path(history_directory) / 'history.sqlite').resolve().as_uri() + '?mode=ro'
+    with closing(sqlite3.connect(uri, uri=True)) as db:
+        raw, digest, accepted, seal = db.execute(
+            'SELECT document,document_sha256,accepted_at_utc,receipt_sha256 FROM history WHERE id=1'
+        ).fetchone()
+    _require(hashlib.sha256(raw).hexdigest() == digest and seal == _digest([digest, accepted]),
+             'COLLECTED_HISTORY_ACCEPTANCE_MISMATCH')
+    return json.loads(raw), accepted
+
+
+class _CollectedScores:
+    def __init__(self, cycle, history_directory):
+        self.directory = Path(cycle)
+        self.history_directory = history_directory
+
+    def _read_captures(self, cutoff, year):
+        receipts, bodies = _score_packets(self.directory, year)
+        _require(all(_utc(row['ingested_at_utc']) <= cutoff for row in receipts.values()),
+                 'COLLECTED_SCORE_AFTER_CUTOFF')
+        return receipts, bodies
+
+    def __call__(self, fixture):
+        doc, accepted = _accepted(self.history_directory)
+        if doc['fixture']['provider_match_id'] != fixture.provider_match_id:
+            return None
+        _require(doc['fixture'] == _fixture_info(fixture), 'SOURCE_TARGET_FIXTURE_MISMATCH')
+        cutoff = _utc(doc['score_cutoff_utc'])
+        packets = self._read_captures(cutoff, fixture.season_start_date.year)
+        matches, rows = ArchivedScoreSource.select_matches(fixture, cutoff, *packets)
+        _require(matches and rows == doc['selected_versions'] and cutoff <= _utc(accepted),
+                 'SOURCE_BINDING_VERSIONS_MISMATCH')
+        return ArchivedScoreEvidence(cutoff, tuple(matches), 2)
+
+
+def _make_document(cycle, fixture, configuration_path, mapping_path):
+    receipts, bodies = _score_packets(cycle, fixture.season_start_date.year)
+    cutoff = max(_utc(row['ingested_at_utc']) for row in receipts.values())
+    _require(cutoff < fixture.kickoff_at_utc and fixture.status == 'TIMED', 'FIXTURE_NOT_PREDICTABLE')
+    matches, selected = ArchivedScoreSource.select_matches(fixture, cutoff, receipts, bodies)
+    completion, rows, gap = _odds_packets(cycle)
+    api = receipts[INITIAL_API]
+    by_id = {m['id']: m for m in bodies[INITIAL_API]['matches']}
+    by_identity = {(ODDS_NAMES[r['participant1Name']], ODDS_NAMES[r['participant2Name']], _utc(r['startTime'])): r
+                   for r in rows}
+    _require(len(by_identity) == len(rows) == len(matches) and matches, 'COMPLETION_MATCH_SET_MISMATCH')
+    aliases = load_aliases()
+    links = []
+    for score in matches:
+        match = by_id[score.provider_match_id]
+        home, away = (team(match[side], aliases).canonical_team_id for side in ('homeTeam', 'awayTeam'))
+        row = by_identity[(home, away, _utc(match['utcDate']))]
+        links.append(dict(provider_match_id=score.provider_match_id, match_id=score.match_id,
+                          score_version_sha256=score.provider_version_sha256, csv_version_sha256=score.csv_version_sha256,
+                          completion_fixture_id=row['fixtureId'], completion_version_sha256=_digest(row),
+                          completed_at_utc=row['trueEndTime']))
+    _require(not any(_utc(GAP_FILTERS['from']) <= _utc(row['utcDate']) < _utc(GAP_FILTERS['to'])
+                     for row in by_id.values()), 'COVERAGE_GAP_NOT_EMPTY')
+    bindings = dict(schema_version='completed-score-bindings-v1', target_provider_match_id=fixture.provider_match_id,
+                    selected_versions_sha256=_digest(selected), completion_capture_id=completion['capture_id'],
+                    completion_raw_sha256=completion['raw_sha256'], matches=links)
+    bindings['content_sha256'] = _digest(bindings)
+    coverage = dict(schema_version='strict-league-coverage-v1', season=fixture.season_label,
+                    before_date=fixture.kickoff_at_utc.date().isoformat(), expected_match_ids=sorted(m.match_id for m in matches),
+                    full_season_fixture_count=len(by_id), prior_date_match_count=len(matches),
+                    football_data_capture_id=api['capture_id'], football_data_raw_sha256=api['raw_sha256'],
+                    gap_from=GAP_FILTERS['from'], gap_to=GAP_FILTERS['to'], gap_capture_id=gap['capture_id'],
+                    gap_raw_sha256=gap['raw_sha256'], gap_fixture_ids=[], binding_sha256=bindings['content_sha256'])
+    coverage['content_sha256'] = _digest(coverage)
+    configuration = _configuration(Path(configuration_path).read_bytes())
+    mapping = json.loads(Path(mapping_path).read_bytes())
+    scores = ArchivedScoreEvidence(cutoff, tuple(matches), 2)
+    # Validate the entire projected input before accepting its durable binding.
+    validation_time = {'ingested_at_utc': datetime.now(timezone.utc).isoformat()}
+    CompletedArchiveSource.assemble_history(fixture, configuration, scores, bindings, validation_time, coverage,
+                                            validation_time, receipts, bodies, completion, rows, gap, mapping)
+    return dict(schema_version='collected-strict-history-v1', fixture=_fixture_info(fixture),
+                score_cutoff_utc=cutoff.isoformat(), configuration=configuration, team_mapping=mapping,
+                selected_versions=selected, bindings=bindings, coverage=coverage,
+                captures={r['role']: r for r in (*receipts.values(), completion, gap)})
+
+
+def accept_collection(cycle, fixture, configuration_path, mapping_path, *, history_directory=None):
+    """Background-only join and acceptance of the four captures. Retries preserve the original time."""
+    doc = _make_document(cycle, fixture, configuration_path, mapping_path)
+    raw = _canonical(doc)
+    digest = hashlib.sha256(raw).hexdigest()
+    directory = Path(history_directory if history_directory is not None else cycle).resolve()
+    directory.mkdir(parents=True, exist_ok=True)
+    with closing(sqlite3.connect(directory / 'history.sqlite')) as db:
+        _require(db.execute('PRAGMA journal_mode').fetchone()[0] == 'delete', 'COLLECTED_JOURNAL_INVALID')
+        db.execute('PRAGMA synchronous=FULL')
+        with db:
+            db.execute('BEGIN EXCLUSIVE')
+            db.execute('CREATE TABLE IF NOT EXISTS history (id INTEGER PRIMARY KEY CHECK(id=1), '
+                       'document BLOB NOT NULL, document_sha256 TEXT NOT NULL, accepted_at_utc TEXT NOT NULL, '
+                       'receipt_sha256 TEXT NOT NULL)')
+            row = db.execute('SELECT document FROM history WHERE id=1').fetchone()
+            if row is None:
+                at = datetime.now(timezone.utc)
+                _require(max(_utc(r['ingested_at_utc']) for r in doc['captures'].values()) <= at < fixture.kickoff_at_utc,
+                         'COLLECTED_HISTORY_TIME_INVALID')
+                accepted = at.isoformat()
+                db.execute('INSERT INTO history VALUES(1,?,?,?,?)',
+                           (raw, digest, accepted, _digest([digest, accepted])))
+            else:
+                _require(row[0] == raw, 'COLLECTED_HISTORY_ALREADY_BOUND')
+    saved, accepted = _accepted(directory)
+    _require(saved == doc, 'COLLECTED_HISTORY_ACCEPTANCE_MISMATCH')
+    return dict(accepted_at_utc=accepted, history_sha256=digest, match_count=len(doc['selected_versions']),
+                binding_sha256=doc['bindings']['content_sha256'], coverage_sha256=doc['coverage']['content_sha256'])
+
+
+class _ArchivedSeasonListing:
+    def __init__(self, source):
+        self.source = source
+        self.local_reads = 0
+
+    def fetch_matches(self, start, end):
+        self.local_reads += 1
+        return self.source.season_payload()
+
+
+class _ArchiveUpcomingService(UpcomingService):
+    def cached_fixtures(self, query=''):
+        # Reload only the verified local archive when the listing cache expires.
+        return self.fixtures(query)
+
+
+class CollectedHistorySource(CompletedArchiveSource):
+    def __init__(self, cycle, *, proof_loader=None, verifier=None, accepted_schedules=None, freshness_policy=None,
+                 completion_archive=None, history_directory=None):
+        self.cycle = Path(cycle).resolve()
+        self.history_directory = Path(history_directory).resolve() if history_directory is not None else self.cycle
+        self.completion_archive = completion_archive
+        if proof_loader is None:
+            proof_loader = partial(load_proof, self.cycle)
+        if verifier is None and os.environ.get('LOCALAPPDATA'):
+            # Trust is configured outside the collected archive and its signed documents.
+            pin = Path(os.environ['LOCALAPPDATA']) / 'FYP/strict-source-collector/v1/observer-public.pem'
+            try:
+                verifier = TransportVerifier(pin)
+            except (OSError, ValueError, ImportError):
+                verifier = None
+        super().__init__(self.cycle, self.cycle, self.cycle, accepted_schedules=accepted_schedules,
+                         freshness_policy=freshness_policy, proof_loader=proof_loader, verifier=verifier)
+        self.scores = _CollectedScores(self.cycle, self.history_directory)
+
+    def inspect_freshness(self, fixture, snapshot):
+        from .archive_freshness import inspect_archive_freshness
+        _, accepted = _accepted(self.history_directory)
+        return inspect_archive_freshness(self, fixture, snapshot, selected_inventory_accepted_at=_utc(accepted))
+
+    def freshness_evidence(self, fixture, snapshot):
+        evidence, _ = self.inspect_freshness(fixture, snapshot)
+        return evidence
+
+    def read_completion_freshness(self, fixture, cutoff):
+        if self.completion_archive is None:
+            return dict(complete=False, reason='NO_ACCEPTED_COMPLETION_BATCH_BY_CUTOFF', batches=[], versions={})
+        from .collected_completion_freshness import read_collected_completion_ledger
+        ledger, bindings, completions = self.completion_archive
+        return read_collected_completion_ledger(self.cycle, cutoff, history_directory=self.history_directory,
+                                                legacy_ledger=ledger, legacy_bindings=bindings,
+                                                legacy_completion=completions)
+
+    def offline_schedule(self, clock=utc_now):
+        schedule = _ArchiveUpcomingService(_ArchivedSeasonListing(self), clock=clock)
+        schedule.fixtures()
+        return schedule
+
+    def season_payload(self):
+        record, raw = read_capture(self.cycle, 'season_fixtures')
+        doc, _ = _accepted(self.history_directory)
+        _require(record == doc['captures']['season_fixtures'], 'COLLECTED_CAPTURE_MISMATCH')
+        return json.loads(raw)
+
+    def _read_inputs(self, fixture):
+        scores = self.scores(fixture)
+        if scores is None:
+            return None
+        doc, accepted = _accepted(self.history_directory)
+        receipts, bodies = self.scores._read_captures(scores.cutoff_utc, fixture.season_start_date.year)
+        completion, rows, gap = _odds_packets(self.cycle)
+        _require({r['role']: r for r in (*receipts.values(), completion, gap)} == doc['captures'],
+                 'COLLECTED_CAPTURE_MISMATCH')
+        commit = {'ingested_at_utc': accepted}
+        history = self.assemble_history(fixture, doc['configuration'], scores, doc['bindings'], commit,
+                                        doc['coverage'], commit, receipts, bodies, completion, rows, gap, doc['team_mapping'])
+        return history, (scores, doc['bindings'], doc['coverage'], receipts[INITIAL_API], receipts[INITIAL_CSV],
+                         completion, gap)
+
+    def _read(self, fixture):
+        inputs = self._read_inputs(fixture)
+        return inputs[0] if inputs else None
+
+    def selected_capture_records(self, fixture, snapshot):
+        history, provenance = self._read_inputs(fixture)
+        rebuilt = build_feature_snapshot(history.fixture, history.history, as_of_utc=snapshot.information_cutoff_utc)
+        _require(content_sha256(snapshot) == content_sha256(rebuilt), 'AUTH_SNAPSHOT_BINDING_MISMATCH')
+        return bound_inventory(fixture, snapshot, *provenance)

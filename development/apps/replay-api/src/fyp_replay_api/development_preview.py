@@ -65,13 +65,16 @@ class ObservedSchedule:
 
 
 class PreviewService:
-    def __init__(self, schedule, reader, *, enabled=False, runner=None, monotonic=time.monotonic, max_runs=2, model_control=None):
+    def __init__(self, schedule, reader, *, enabled=False, runner=None, monotonic=time.monotonic,
+                 max_runs=2, model_control=None, strict_preflight=None):
         self.schedule, self.reader, self.clock = schedule, reader, schedule.clock
         self.enabled, self.runner, self.monotonic = enabled, runner, monotonic
         self.model_control = model_control
+        self.strict_preflight = strict_preflight
         self.history_service = None
-        self.anchor = schedule.anchor
-        self.season_identity = (self.anchor.season_id, self.anchor.season_start_date, self.anchor.season_end_date)
+        self.anchor = schedule.anchor if strict_preflight is None else None
+        self.season_identity = ((self.anchor.season_id, self.anchor.season_start_date, self.anchor.season_end_date)
+                                if self.anchor is not None else None)
         self.identities = {f.provider_match_id:fixture_identity(f) for f in schedule.cached_fixtures().items}
         self._lock, self._pool = RLock(), ThreadPoolExecutor(max_workers=1, thread_name_prefix='development-preview')
         self.generation, self.runs, self.max_runs = 0, 0, max_runs
@@ -100,7 +103,8 @@ class PreviewService:
         except (ValueError,KeyError,TypeError):return None,None,'SCHEDULE_INVALID'
         fixture = next((f for f in listing.items if f.provider_match_id == match_id), None)
         if fixture is None: return None, listing, 'FIXTURE_NOT_UPCOMING'
-        if (fixture.season_id, fixture.season_start_date, fixture.season_end_date) != self.season_identity:
+        if self.season_identity is not None and (
+                (fixture.season_id, fixture.season_start_date, fixture.season_end_date) != self.season_identity):
             return None, listing, 'UNSUPPORTED_SEASON'
         identity=fixture_identity(fixture)
         if self.identities.get(match_id,identity)!=identity: return None, listing, 'FIXTURE_IDENTITY_CHANGED'
@@ -116,6 +120,15 @@ class PreviewService:
             reason=next(c.reason_code for c in (conditions.kickoff,conditions.match_status,conditions.team_mapping) if c.status!='passed')
             return None, None, reason
         if listing.state != 'available': return None, None, 'SCHEDULE_NOT_FRESH'
+        if self.strict_preflight is not None:
+            evidence, reason = self.strict_preflight(match_id, fixture)
+            if reason:
+                return None, None, reason
+            declaration = getattr(evidence, 'declaration', None)
+            if declaration is None or declaration.evidence_mode != 'prospective_unverified' or evidence.local_data is not None:
+                return None, None, 'STRICT_INPUT_CHECKS_INCOMPLETE'
+            revision = digest([self.generation, fixture_revision(fixture), declaration.feature_snapshot_sha256])
+            return evidence, revision, None
         evidence = self.reader.read(fixture)
         local = evidence.local_data
         if evidence.declaration is None or local is None or local.provider_observed is None:
@@ -149,6 +162,8 @@ class PreviewService:
             job = self.jobs.get(match_id)
             pin = None
             control = getattr(self, 'model_control', None)
+            if self.strict_preflight is not None and (control is None or not control.enabled):
+                return self.base(match_id, 'blocked', 'CONTROLLED_EXECUTION_NOT_AUTHORIZED')
             # An existing running job owns its binding even if activation changes.
             if control is not None and control.enabled and not (job and job['state']=='running' and job['revision']==revision):
                 try:
@@ -254,6 +269,8 @@ class PreviewService:
             if control is not None and control.enabled:
                 try: pin = control.resolve(evidence.declaration.snapshot.feature_names,evidence.declaration.configuration_version)
                 except VersionError as error: return self.base(match_id, 'blocked', error.code)
+            if self.strict_preflight is not None and pin is None:
+                return self.base(match_id, 'blocked', 'CONTROLLED_EXECUTION_NOT_AUTHORIZED')
             if pin is not None and any('training' in v['content'] for v in pin['tasks'].values()):
                 from .candidate_runtime_policy import RuntimePolicyError
                 if not callable(getattr(self.runner,'prepare_pin',None)):return self.base(match_id,'blocked','MODEL_RUNTIME_UNAVAILABLE')
@@ -265,9 +282,23 @@ class PreviewService:
                     or entry['revision']!=revision or entry['version_pin']!=pin):
                     entry.update(state='failed',reason='PREVIEW_READY_MISMATCH');discard=True
                     return self.base(match_id,'blocked','PREVIEW_READY_MISMATCH')
+            fixture, _, reason = self.resolve(match_id)
+            if reason:
+                return self.base(match_id, 'blocked', reason)
+            admitted = self.clock()
+            conditions = check_match_conditions(fixture, admitted)
+            if not conditions.all_passed:
+                reason = next(check.reason_code for check in (conditions.kickoff, conditions.match_status,
+                                                               conditions.team_mapping) if check.status != 'passed')
+                return self.base(match_id, 'blocked', reason)
+            if self.strict_preflight is not None and revision != digest(
+                    [self.generation, fixture_revision(fixture), evidence.declaration.feature_snapshot_sha256]):
+                return self.base(match_id, 'blocked', 'FIXTURE_IDENTITY_CHANGED')
             self.runs += 1
-            fixture=next(f for f in self.schedule.cached_fixtures().items if f.provider_match_id==match_id)
             job = {'revision':revision, 'state':'running', 'generation':self.generation, 'fixture':fixture.model_dump(mode='json'),'execution_id':str(uuid4())}
+            if self.strict_preflight is not None:
+                job['strict'] = True
+                job['admitted_at_utc'] = admitted
             if pin is not None: job['version_pin'] = deepcopy(pin)
             if entry is not None:job['prepared']=True;entry['state']='consumed'
             self.jobs[match_id] = job; self.executions[job['execution_id']] = job; self.active = job
@@ -317,10 +348,28 @@ class PreviewService:
                 public_tasks[task] = public_task(value,task)
             shot_names = ('home_shots_avg_5','away_shots_avg_5','home_shots_on_target_avg_5','away_shots_on_target_avg_5')
             public = {'tasks':public_tasks, 'completed_at_utc':result['completed_at_utc'],
-                'input_cutoff_utc':cutoff.isoformat(), 'data_fetched_at_utc':evidence.local_data.current_season.fetched_at_utc.isoformat(),
-                'missing_shot_features':sum(evidence.declaration.snapshot.feature_map[name] is None for name in shot_names),
-                'application_policy':evidence.local_data.provider_observed.model_dump(mode='json')}
+                      'input_cutoff_utc':cutoff.isoformat(),
+                      'missing_shot_features':sum(evidence.declaration.snapshot.feature_map[name] is None for name in shot_names)}
+            if job.get('strict'):
+                started = timestamp(result['started_at_utc'])
+                if not cutoff <= job['admitted_at_utc'] <= started <= completed:
+                    raise ValueError('STRICT_EXECUTION_TIME_INVALID')
+                if count != len(tasks):
+                    raise ValueError('STRICT_MODEL_OUTPUTS_INCOMPLETE')
+                public.update(
+                    execution_scope='local_strict_forecast', snapshot_checks_passed=True,
+                    started_at_utc=result['started_at_utc'],
+                    data_fetched_at_utc=evidence.declaration.snapshot.fixture.observation.first_observed_at.isoformat(),
+                    feature_snapshot_sha256=evidence.declaration.feature_snapshot_sha256,
+                )
+            else:
+                public.update(data_fetched_at_utc=evidence.local_data.current_season.fetched_at_utc.isoformat(),
+                              application_policy=evidence.local_data.provider_observed.model_dump(mode='json'))
             processing=project_execution_processing(job,evidence,result,public)
+            if job.get('strict') and (
+                    not processing['input_binding_verified']
+                    or any(task['state'] != 'recorded' for task in processing['tasks'].values())):
+                raise ValueError('STRICT_MODEL_BINDING_UNVERIFIED')
             with self._lock:
                 if job['generation'] != self.generation: return
                 job.update(state='complete' if count==3 else 'partial' if count else 'failed',
@@ -339,7 +388,9 @@ class PreviewService:
         except Exception as error:
             with self._lock:
                 code=str(error) if str(error) in ('PREVIEW_TIMEOUT','PREVIEW_CHILD_FAILED','PREVIEW_BINDING_MISMATCH',
-                    'PREVIEW_CLEANUP_UNCONFIRMED','PREVIEW_PROCESS_BUSY','PREVIEW_RUNTIME_CLOSED') else 'PREVIEW_EXECUTION_FAILED'
+                    'PREVIEW_CLEANUP_UNCONFIRMED','PREVIEW_PROCESS_BUSY','PREVIEW_RUNTIME_CLOSED',
+                    'STRICT_EXECUTION_TIME_INVALID','STRICT_MODEL_OUTPUTS_INCOMPLETE',
+                    'STRICT_MODEL_BINDING_UNVERIFIED','PINNED_EXECUTION_BINDING_MISMATCH') else 'PREVIEW_EXECUTION_FAILED'
                 if job['generation'] == self.generation: job.update(state='failed', reason=code)
         finally:
             with self._lock:
@@ -357,7 +408,7 @@ class PreviewService:
 
     def validation_warnings(self):
         with self._lock:
-            if not self.enabled: return empty_status()
+            if not self.enabled or self.strict_preflight is not None: return empty_status()
             if self.refreshing:
                 body = empty_status(True)
                 body['state'] = 'busy'
@@ -372,7 +423,7 @@ class PreviewService:
                 body['provider_gets'] = getattr(self.schedule.results.client, 'request_count', None)
                 return body
             body = unavailable_status()
-            if not self.enabled: return body
+            if not self.enabled or self.strict_preflight is not None: return body
             body.update(enabled=True, state='ready', reason_code=None,
                 target_season=dict(season_id=self.anchor.season_id, season_label=self.anchor.season_label),
                 provider_gets=getattr(self.schedule.results.client, 'request_count', None))
@@ -404,6 +455,8 @@ class PreviewService:
     def refresh(self, match_id):
         with self._lock:
             if not self.enabled: return self.base(match_id, 'disabled', 'DEVELOPMENT_MODE_DISABLED')
+            if self.strict_preflight is not None:
+                return self.base(match_id, 'blocked', 'STRICT_ARCHIVE_REFRESH_UNAVAILABLE')
             # Resolve reads the cache lock held during acquisition. Coalesce
             # before resolving, so duplicate actions and status remain prompt.
             if self.refreshing: return self.base(match_id, 'refreshing', 'REFRESH_ALREADY_RUNNING')

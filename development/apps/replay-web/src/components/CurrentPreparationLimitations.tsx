@@ -42,6 +42,6 @@ export function CurrentPreparationLimitations({fixture,preparation}:{fixture:Upc
       </details>
     </>}
     {input&&<p className="small">Recorded preparation cutoff: <time dateTime={input.information_cutoff_utc}>{input.information_cutoff_utc}</time>. Existing preparation/comparison context retains check, build, retrieval and available acquisition times; unknown times stay unknown. These are not generation or save times.</p>}
-    <p className="small">Input comparison, retained SHAP and calibration evidence do not establish eligibility. Source authenticity, independent coverage and original publication remain unverified. Original strict checks are unchanged. Development preview / Not publishable; predictions remain unavailable.</p>
+    <p className="small">Snapshot and model compatibility are reported in the preparation checks above. This panel describes the prepared fields. Source authenticity and original publication times require their own evidence. Development preview / Not publishable; predictions remain unavailable.</p>
   </section>;
 }

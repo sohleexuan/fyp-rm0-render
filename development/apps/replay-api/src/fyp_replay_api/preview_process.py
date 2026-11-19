@@ -42,13 +42,24 @@ def _protocol_json(raw):
 
 
 class PreviewProcess:
-    def __init__(self, root, *, candidate_policy=None, monotonic=None, timer_factory=None):
+    def __init__(self, root, *, candidate_policy=None, monotonic=None, timer_factory=None,
+                 python_executable=None, dependency_paths=None):
         self.root=Path(root).resolve(); self.child=None; self.lock=Lock(); self.records=[]
         self._active=False; self._closed=False; self._folder=None; self._record=None
         self.candidate_policy=candidate_policy
+        self.python_executable = (Path(python_executable).resolve() if python_executable is not None
+                                  else self.root/'.fr3-provider-inference/runtime/Scripts/python.exe')
+        self.dependency_paths = (tuple(Path(path).resolve() for path in dependency_paths)
+                                 if dependency_paths is not None else (self.root/'.nfr4/venv/Lib/site-packages',))
         self._monotonic=monotonic or time.monotonic
         self._timer_factory=timer_factory or Timer
         self._prepared=None; self._timer=None
+
+    def _worker_paths(self, pin):
+        paths = (self.root/'apps/replay-api/src', self.root.parent/'fyp/src')
+        if pin is None or 'runtime_binding' not in pin:
+            paths += self.dependency_paths
+        return os.pathsep.join(map(str, paths))
 
     @property
     def cleanup_pending(self):
@@ -246,9 +257,8 @@ class PreviewProcess:
             directory=self.root/'.runtime/fr3-development-preview/jobs';directory.mkdir(parents=True,exist_ok=True)
             env=os.environ.copy()
             env.update({name:'1' for name in ('OMP_NUM_THREADS','OPENBLAS_NUM_THREADS','MKL_NUM_THREADS','NUMEXPR_NUM_THREADS')})
-            env['PYTHONPATH']=os.pathsep.join([str(self.root/'apps/replay-api/src'),str(self.root.parent/'fyp/src'),str(self.root/'.nfr4/venv/Lib/site-packages')])
-            if 'runtime_binding' in pinned:env['PYTHONPATH']=os.pathsep.join([str(self.root/'apps/replay-api/src'),str(self.root.parent/'fyp/src')])
-            for name in ('FOOTBALL_DATA_API_KEY','FYP_ADMIN_PASSWORD_HASH'):env.pop(name,None)
+            env['PYTHONPATH']=self._worker_paths(pinned)
+            for name in ('FOOTBALL_DATA_API_KEY','ODDSPAPI_API_KEY','FYP_ADMIN_PASSWORD_HASH'):env.pop(name,None)
             self._folder=tempfile.TemporaryDirectory(prefix='preview-',dir=directory)
             target=Path(self._folder.name).resolve()
             if target.parent!=directory.resolve():raise ValueError('INVALID_JOB_DIRECTORY')
@@ -260,7 +270,7 @@ class PreviewProcess:
                 if prepared['state']=='discarded':raise RuntimeError('PREVIEW_PREPARATION_DISCARDED')
                 if prepared['state']=='expired' or self._monotonic()>=prepared['deadline']:
                     raise subprocess.TimeoutExpired('prepared preview',120)
-                self.child=subprocess.Popen([str(self.root/'.fr3-provider-inference/runtime/Scripts/python.exe'),'-B','-m',
+                self.child=subprocess.Popen([str(self.python_executable),'-B','-m',
                     'fyp_replay_api.preview_worker',str(path)],cwd=self.root,env=env,stdin=subprocess.PIPE,stdout=subprocess.PIPE,
                     stderr=subprocess.PIPE,text=True,creationflags=getattr(subprocess,'CREATE_NO_WINDOW',0))
                 child=self.child
@@ -342,10 +352,10 @@ class PreviewProcess:
             pinned=deepcopy(pin);verify_pin(pinned)
             if pinned!=prepared['pin']:raise RuntimeError('PREVIEW_BINDING_MISMATCH')
             self._pinned_startup(pinned)  # Recheck authorization at GO, never cold fallback.
-            from .execution_processing import execution_input
+            from .execution_processing import execution_binding, execution_input
             data=execution_input(evidence)
             body={'input':data,'input_sha256':digest(data),
-                'input_revision':evidence.local_data.provider_observed.binding_sha256,
+                'input_revision':execution_binding(evidence),
                 'job_revision':job_revision,'version_pin':pinned}
             if not sha(body['input_revision']) or not sha(job_revision):raise RuntimeError('PREVIEW_BINDING_MISMATCH')
             self._check_prepared_live(prepared)
@@ -429,24 +439,22 @@ class PreviewProcess:
             require(type(policy) is WdlRuntimePolicy,'TRAINING_CANDIDATE_EXECUTION_NOT_QUALIFIED')
             self._policy_namespace(policy)
             policy.startup(version_pin,worker=False)  # Before request directory or worker creation.
-        from .execution_processing import execution_input
+        from .execution_processing import execution_binding, execution_input
         data=execution_input(evidence)
-        body={'input':data,'input_sha256':digest(data),'input_revision':evidence.local_data.provider_observed.binding_sha256}
+        body={'input':data,'input_sha256':digest(data),'input_revision':execution_binding(evidence)}
         if version_pin is not None: body['version_pin']=version_pin
         directory=self.root/'.runtime/fr3-development-preview/jobs'; directory.mkdir(parents=True,exist_ok=True)
         env=os.environ.copy()
         env.update({name:'1' for name in ('OMP_NUM_THREADS','OPENBLAS_NUM_THREADS','MKL_NUM_THREADS','NUMEXPR_NUM_THREADS')})
-        env['PYTHONPATH']=os.pathsep.join([str(self.root/'apps/replay-api/src'),str(self.root.parent/'fyp/src'),str(self.root/'.nfr4/venv/Lib/site-packages')])
-        if version_pin is not None and 'runtime_binding' in version_pin:
-            env['PYTHONPATH']=os.pathsep.join([str(self.root/'apps/replay-api/src'),str(self.root.parent/'fyp/src')])
-        for name in ('FOOTBALL_DATA_API_KEY','FYP_ADMIN_PASSWORD_HASH'): env.pop(name,None)
+        env['PYTHONPATH']=self._worker_paths(version_pin)
+        for name in ('FOOTBALL_DATA_API_KEY','ODDSPAPI_API_KEY','FYP_ADMIN_PASSWORD_HASH'): env.pop(name,None)
         self._folder=tempfile.TemporaryDirectory(prefix='preview-',dir=directory)
         target=Path(self._folder.name).resolve()
         if target.parent != directory.resolve(): raise ValueError('INVALID_JOB_DIRECTORY')
         path=target/'input.json'; path.write_text(json.dumps(body,allow_nan=False),encoding='utf-8')
         with self.lock:
             if self._closed: raise RuntimeError('PREVIEW_RUNTIME_CLOSED')
-            self.child=subprocess.Popen([str(self.root/'.fr3-provider-inference/runtime/Scripts/python.exe'),'-B','-m',
+            self.child=subprocess.Popen([str(self.python_executable),'-B','-m',
                 'fyp_replay_api.preview_worker',str(path)],cwd=self.root,env=env,stdin=subprocess.DEVNULL,stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True,
                 creationflags=getattr(subprocess,'CREATE_NO_WINDOW',0))
             child=self.child; self._record=record

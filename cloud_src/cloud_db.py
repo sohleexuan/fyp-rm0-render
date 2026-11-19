@@ -8,7 +8,26 @@ import ssl
 import psycopg
 from psycopg.conninfo import conninfo_to_dict
 
-from fyp_replay_api.development_history_db import APP_ROLE, HistoryError, PreviewStore
+from fyp_replay_api.development_history_db import APP_ROLE, HistoryDatabase, HistoryError, PreviewStore
+
+
+LOCAL_HISTORY_CONFIG_ENV = 'FYP_CLOUD_LOCAL_HISTORY_CONFIG'
+
+
+def local_history_config():
+    path = os.environ.get(LOCAL_HISTORY_CONFIG_ENV)
+    if path is None:
+        return None
+    path = Path(path)
+    if (
+        not path.is_absolute()
+        or not os.environ.get('FYP_STRICT_FORECAST_CONFIG')
+        or os.environ.get('FYP_ADMIN_LOOPBACK_HTTP') != '1'
+        or os.environ.get('RENDER')
+        or os.environ.get('RENDER_EXTERNAL_URL')
+    ):
+        raise ValueError('CLOUD_LOCAL_DATABASE_REQUIRES_STRICT_LOOPBACK')
+    return path
 
 
 _HOST = re.compile(r"ep-[a-z0-9-]+\.[a-z0-9.-]+\.neon\.tech")
@@ -133,4 +152,7 @@ class NeonHistoryDatabase:
 
 
 def configured_store():
+    local = local_history_config()
+    if local is not None:
+        return PreviewStore(HistoryDatabase.load(local, allow_external_runtime=True))
     return PreviewStore(NeonHistoryDatabase.from_environment())

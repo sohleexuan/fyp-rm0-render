@@ -114,6 +114,8 @@ const REASONS:Record<string,string>={
   SAVED_INPUT_INCOMPATIBLE:'The saved input is incomplete or incompatible with the model. Ask an administrator to verify the original input snapshot.',
   SAVED_OUTPUT_MISMATCH:'The explanation does not reconstruct the saved output within the required tolerance. Ask an administrator to investigate; the prediction is unchanged.',
   EXPLANATION_RETENTION_CHANGED:'The saved explanation no longer matches its retained digest. Ask an administrator to inspect it; it will not be overwritten.',
+  SAVED_SHAP_STORE_UNAVAILABLE:'The local explanation store could not be read or written.',
+  SAVED_SHAP_STORE_CONFLICT:'The retained explanation could not be confirmed for this binding.',
   EXPLANATION_BINDING_MISMATCH:'The explanation does not match this prediction’s saved binding. Ask an administrator to verify the retained evidence.',
   EXPLANATION_TIME_INVALID:'The explanation timestamps could not be verified. Ask an administrator to review the original prediction and explanation times.',
   EXPLANATION_FEATURE_MAPPING_MISMATCH:'The explanation features do not match the saved input. Ask an administrator to verify feature ordering and preprocessing.',

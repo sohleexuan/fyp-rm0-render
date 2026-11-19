@@ -12,14 +12,25 @@ from .wdl_shap_capture import utc
 
 
 class SavedShapProcess(OuShapProcess):
+    def __init__(self, root, *, python_executable=None, dependency_paths=(), **options):
+        root = Path(root).resolve()
+        super().__init__(
+            root,
+            python_executable=(root/'.runtime/wdl-shap-20261023/runtime/Scripts/python.exe'
+                               if python_executable is None else python_executable),
+            dependency_paths=dependency_paths,
+            **options,
+        )
+
     def _run(self, request, record, started, *, version_pin=None):
         record.update(actions=[], parent_pid=os.getpid(), started_at_utc=utc())
         binding = validate_request(request)
         require(version_pin == request['version_pin'], 'SHAP_REQUEST_BINDING_MISMATCH')
         require(Path(request['root']).resolve() == self.root, 'SHAP_RUNTIME_NAMESPACE_MISMATCH')
-        interpreter = self.root/'.runtime/wdl-shap-20261023/runtime/Scripts/python.exe'
+        interpreter = self.python_executable
+        candidate = any('training' in v['content'] for v in version_pin['tasks'].values())
         # Authenticate the saved candidate authority before allocating/spawning.
-        if any('training' in v['content'] for v in version_pin['tasks'].values()):
+        if candidate:
             from .candidate_runtime_policy import configured_policy, WdlRuntimePolicy
             policy = self.candidate_policy or configured_policy()
             require(type(policy) is WdlRuntimePolicy, 'TRAINING_CANDIDATE_EXECUTION_NOT_QUALIFIED')
@@ -31,9 +42,13 @@ class SavedShapProcess(OuShapProcess):
         env = os.environ.copy()
         env.update({name: '1' for name in ('OMP_NUM_THREADS', 'OPENBLAS_NUM_THREADS', 'MKL_NUM_THREADS',
                                          'NUMEXPR_NUM_THREADS', 'NUMBA_NUM_THREADS')})
-        env['PYTHONPATH'] = os.pathsep.join([str(self.root/'apps/replay-api/src'), str(self.root.parent/'fyp/src')])
+        dependency_paths = () if candidate else self.dependency_paths
+        env['PYTHONPATH'] = os.pathsep.join(map(str, (
+            self.root/'apps/replay-api/src', self.root.parent/'fyp/src', *dependency_paths,
+        )))
         env['NUMBA_CACHE_DIR'] = str(self.root/'.runtime/saved-shap/numba-cache')
-        for name in ('FOOTBALL_DATA_API_KEY', 'FYP_ADMIN_PASSWORD_HASH', 'FYP_DEVELOPMENT_HISTORY_CONFIG',
+        for name in ('FOOTBALL_DATA_API_KEY', 'ODDSPAPI_API_KEY', 'FYP_ADMIN_PASSWORD_HASH',
+                     'FYP_DEVELOPMENT_HISTORY_CONFIG',
                      'DATABASE_URL', 'PGPASSWORD'):
             env.pop(name, None)
         self._folder = tempfile.TemporaryDirectory(prefix='owned-saved-shap-', dir=jobs)

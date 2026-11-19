@@ -1,4 +1,4 @@
-"""Read-only FR3 orchestration. No acquisition, feature build, inference or storage.
+"""Read-only FR3 orchestration. No inference or storage.
 
 The application factory injects the server-owned local history adapter. Other
 callers can inject an evidence reader or retain explicit missing evidence.
@@ -6,7 +6,8 @@ The browser supplies only a provider match ID, never evidence or feature values.
 """
 from dataclasses import dataclass
 from datetime import date, datetime
-from typing import TYPE_CHECKING, Literal, Protocol
+from pathlib import Path as FilePath
+from typing import TYPE_CHECKING, Callable, Literal, Protocol
 
 from fastapi import APIRouter, HTTPException, Path, Request
 from fastapi.responses import JSONResponse
@@ -19,6 +20,9 @@ from .provider_input import ProviderObservedChecks
 from .prepared_comparison import PreparedInput,project_prepared_input
 
 if TYPE_CHECKING:
+    from epl_prediction.contracts import FeatureSnapshot
+    from .freshness import FreshnessEvidence
+    from .source_authentication import AuthenticationResult
     from .input_snapshot_contract import InputSnapshotDeclaration, InputSnapshotExpectation
 
 
@@ -64,6 +68,15 @@ class LocalDataSummary(DTO):
     provider_observed: ProviderObservedChecks | None = None
 
 
+class ScoreArchiveSummary(DTO):
+    """Read-back status without raw captures, match rows or version identifiers."""
+    cutoff_utc: datetime
+    matches_verified: int
+    capture_count: int
+    missing_actual_full_time_utc: int
+    independent_coverage_verified: Literal[False] = False
+
+
 @dataclass(frozen=True)
 class PreparationEvidence:
     provider_match_id: int
@@ -72,6 +85,10 @@ class PreparationEvidence:
     declaration: 'InputSnapshotDeclaration | None' = None
     local_data: LocalDataSummary | None = None
     source_archive: dict | None = None
+    failure_reason: str | None = None
+    score_archive: ScoreArchiveSummary | None = None
+    freshness_reader: 'Callable[[FeatureSnapshot], FreshnessEvidence | None] | None' = None
+    authentication_reader: 'Callable[[FeatureSnapshot], AuthenticationResult] | None' = None
 
 
 class EvidenceReader(Protocol):
@@ -88,17 +105,47 @@ class PreparationCheck(DTO):
     reason_code: str
 
 
+class FreshnessItemCheck(PreparationCheck):
+    revision_status: Literal['passed', 'blocked', 'unknown']
+    revision_reason_code: str
+    policy_status: Literal['passed', 'unknown']
+    policy_reason_code: str
+
+
+class CaptureCheck(PreparationCheck):
+    role: Literal['season_fixtures', 'season_results_csv', 'historical_completions', 'coverage_gap']
+    capture_id: str = Field(pattern=r'^[A-Za-z0-9_-]{1,128}$')
+
+
+class SourceCheck(PreparationCheck):
+    evidence: list[CaptureCheck]
+
+
+class StrictSnapshotIdentity(DTO):
+    information_cutoff_utc: datetime
+    feature_snapshot_sha256: str = Field(pattern=r'^[0-9a-f]{64}$')
+    home_form_ppg_5: float | None = Field(default=None, ge=0, le=3)
+    away_form_ppg_5: float | None = Field(default=None, ge=0, le=3)
+
+
 class PreparationResponse(DTO):
     schema_version: Literal['prediction-preparation-v1'] = 'prediction-preparation-v1'
     provider_match_id: int
     checked_at_utc: datetime
-    status: Literal['blocked', 'incomplete']
+    status: Literal['passed', 'blocked', 'incomplete']
     fixture: UpcomingFixture | None
     match_conditions: MatchConditionChecks | None
     evidence_mode: Literal['synthetic_test', 'prospective_unverified'] | None
     snapshot_checks_passed: bool
+    strict_snapshot: StrictSnapshotIdentity | None = None
     checks: dict[str, PreparationCheck]
+    model_tasks: dict[Literal['wdl', 'ou', 'goals'], PreparationCheck] = Field(default_factory=dict)
+    source_authentication_items: dict[Literal['football-data.org', 'football-data.co.uk', 'oddspapi'],
+                                      SourceCheck] = Field(default_factory=dict)
+    freshness_items: dict[Literal['target_fixture', 'history_inventory', 'scores', 'shots', 'completion_times'],
+                          FreshnessItemCheck] = Field(default_factory=dict)
     local_data: LocalDataSummary | None = None
+    score_archive: ScoreArchiveSummary | None = None
     predictions_available: Literal[False] = False
     prediction_reason: Literal['PREDICTION_DISPATCH_DISABLED'] = 'PREDICTION_DISPATCH_DISABLED'
     inference_boundary: Literal['disabled'] = 'disabled'
@@ -113,14 +160,39 @@ INPUT_FIELDS = ('contract', 'fixture_association', 'configuration_association',
                 'input_availability', 'time_order', 'retrieval_time')
 
 
+def registered_model_check(control=None, artifact_root=None):
+    """Use this host's selected registry, lazily opening the packaged one in the standalone app."""
+    development_root = FilePath(__file__).resolve().parents[4]
+    root = development_root.parent / 'fyp' if artifact_root is None else artifact_root
+
+    def inspect(declaration):
+        from .model_compatibility import check_model_compatibility, unavailable_model_check
+        current = control
+        if current is None:
+            from .retained_model_control import build_retained_control
+            try:
+                current = build_retained_control(development_root)
+            except (OSError, ValueError, KeyError) as error:
+                return unavailable_model_check(error)
+        return check_model_compatibility(current, root, declaration)
+
+    return inspect
+
+
 class PreparationService:
-    def __init__(self, upcoming, evidence_reader=None,*,prepared_input_enabled=False):
+    def __init__(self, upcoming, evidence_reader=None, *, prepared_input_enabled=False, model_check=None):
         if type(prepared_input_enabled)is not bool:raise ValueError('INVALID_PREPARED_INPUT_MODE')
         self.upcoming = upcoming
         self.evidence_reader = MissingEvidenceReader() if evidence_reader is None else evidence_reader
         self.prepared_input_enabled=prepared_input_enabled
+        self.model_check = model_check
 
     def inspect(self, match_id,*,include_prepared_input=False):
+        response, _ = self.inspect_with_evidence(match_id, include_prepared_input=include_prepared_input)
+        return response
+
+    def inspect_with_evidence(self, match_id, *, include_prepared_input=False):
+        """Return the checked declaration to trusted callers in the same process."""
         schedule = self.upcoming.cached_fixtures()
         fixture = next((f for f in schedule.items if f.provider_match_id == match_id), None)
         checks = {
@@ -130,11 +202,11 @@ class PreparationService:
             'snapshot': check('missing', 'SNAPSHOT_MISSING'),
             **{name: check('unknown', 'SNAPSHOT_CHECK_UNAVAILABLE') for name in INPUT_FIELDS},
             'core_features': check('unknown', 'CORE_FEATURES_UNVERIFIED'),
-            'freshness': check('unknown', 'FEATURE_FRESHNESS_UNVERIFIED'),
+            'freshness': check('unknown', 'FRESHNESS_INPUT_UNAVAILABLE'),
             'source_authentication': check('unknown', 'SOURCE_AUTHENTICATION_UNVERIFIED'),
             'model': check('unknown', 'MODEL_EVIDENCE_UNVERIFIED'),
         }
-        mode, snapshot_passed, local_data = None, False, None
+        mode, snapshot_passed, local_data, score_archive = None, False, None, None
         evidence = None
         # Stale listings remain useful for display, but do not confer preparation passes.
         if fixture is not None and checks['schedule'].status == 'passed':
@@ -154,6 +226,8 @@ class PreparationService:
                         raise ValueError('INVALID_SERVER_EVIDENCE')
                     local_data = evidence.local_data
                 mode, snapshot_passed = self._inspect_evidence(fixture, evidence, now, checks)
+                if type(evidence) is PreparationEvidence:
+                    score_archive = evidence.score_archive
             except ImportError:
                 checks['snapshot'] = check('unknown', 'SNAPSHOT_CHECK_UNAVAILABLE')
                 checks['contract'] = check('unknown', 'SNAPSHOT_VALIDATOR_UNAVAILABLE')
@@ -173,6 +247,44 @@ class PreparationService:
                 snapshot_passed = False
                 if not local_data.core_ready:
                     checks['core_features'] = check('missing', 'CORE_FEATURES_MISSING')
+        model_tasks, freshness_items, authentication_items = {}, {}, {}
+        if snapshot_passed and conditions.all_passed:
+            declaration = evidence.declaration
+            from .freshness import check_freshness
+            try:
+                revisions = (evidence.freshness_reader(declaration.snapshot)
+                             if evidence.freshness_reader is not None else None)
+                freshness = check_freshness(declaration.snapshot, revisions)
+                checks['freshness'] = check(freshness.status, freshness.reason_code)
+                freshness_items = freshness.freshness_items
+            except Exception:
+                checks['freshness'] = check('unknown', 'FRESHNESS_EVIDENCE_INVALID')
+            if evidence.authentication_reader is not None:
+                try:
+                    authentication = evidence.authentication_reader(declaration.snapshot)
+                    authentication_items = {name: SourceCheck.model_validate(item)
+                                            for name, item in authentication.items.items()}
+                    checks['source_authentication'] = check(authentication.status, authentication.reason_code)
+                except Exception:
+                    checks['source_authentication'] = check('unknown', 'SOURCE_AUTHENTICATION_UNVERIFIED')
+            if self.model_check is not None:
+                try:
+                    result = self.model_check(declaration)
+                    checks['model'] = check(result.status, result.reason_code)
+                    model_tasks = result.model_tasks
+                except Exception:
+                    checks['model'] = check('unknown', 'MODEL_VERSION_UNVERIFIED')
+            finished = self.upcoming.clock()
+            conditions = check_match_conditions(fixture, finished)
+            if finished < now or not conditions.all_passed:
+                mode, snapshot_passed = self._inspect_evidence(fixture, evidence, finished, checks)
+                if not snapshot_passed or not conditions.all_passed:
+                    checks['model'] = check('unknown', 'MODEL_EVIDENCE_UNVERIFIED')
+                    model_tasks, freshness_items, authentication_items = {}, {}, {}
+            now = finished
+        if not snapshot_passed or not conditions or not conditions.all_passed:
+            checks['freshness'] = check('unknown', 'FRESHNESS_INPUT_UNAVAILABLE')
+            checks['source_authentication'] = check('unknown', 'SOURCE_AUTHENTICATION_UNVERIFIED')
         if fixture is not None:
             fixture = fixture.model_copy(update={'condition_checks': conditions})
         blocked = any(c.status == 'blocked' for c in checks.values()) or (
@@ -182,14 +294,48 @@ class PreparationService:
         if self.prepared_input_enabled and include_prepared_input and fixture is not None and evidence is not None and checks['schedule'].status=='passed':
             try:prepared_input=project_prepared_input(fixture,evidence,now)
             except Exception:pass  # Never expose malformed candidates or raw errors.
-        return PreparationResponse(provider_match_id=match_id, checked_at_utc=now,
-            status='blocked' if blocked else 'incomplete', fixture=fixture, match_conditions=conditions,
-            evidence_mode=mode, snapshot_checks_passed=bool(snapshot_passed and conditions and
-                conditions.all_passed and checks['schedule'].status == 'passed'), checks=checks, local_data=local_data,prepared_input=prepared_input)
+        admitted = bool(snapshot_passed and conditions and conditions.all_passed and checks['schedule'].status == 'passed')
+        identity = None
+        if admitted:
+            snapshot = evidence.declaration.snapshot
+            features = snapshot.feature_map
+            identity = StrictSnapshotIdentity(
+                information_cutoff_utc=snapshot.information_cutoff_utc,
+                feature_snapshot_sha256=evidence.declaration.feature_snapshot_sha256,
+                home_form_ppg_5=features.get('home_form_ppg_5'),
+                away_form_ppg_5=features.get('away_form_ppg_5'),
+            )
+        state = 'blocked' if blocked else 'incomplete'
+        if admitted and all(item.status == 'passed' for item in checks.values()):
+            state = 'passed'
+        response = PreparationResponse(provider_match_id=match_id, checked_at_utc=now,
+            status=state, fixture=fixture, match_conditions=conditions,
+            evidence_mode=mode, snapshot_checks_passed=admitted, strict_snapshot=identity, checks=checks,
+            model_tasks=model_tasks, freshness_items=freshness_items, source_authentication_items=authentication_items,
+            local_data=local_data, score_archive=score_archive, prepared_input=prepared_input)
+        return response, evidence
+
+    def admit_local_strict(self, match_id, fixture):
+        response, evidence = self.inspect_with_evidence(match_id)
+        if response.fixture is None or response.fixture.model_dump(exclude={'condition_checks'}) != fixture.model_dump(
+                exclude={'condition_checks'}):
+            return None, 'FIXTURE_IDENTITY_CHANGED'
+        if response.status != 'passed':
+            failed = next((item for item in response.checks.values() if item.status == 'blocked'), None)
+            if failed is None:
+                failed = next((item for item in response.checks.values() if item.status != 'passed'), None)
+            if failed is not None:
+                return None, failed.reason_code
+            return None, 'MATCH_CONDITIONS_BLOCKED'
+        if response.evidence_mode != 'prospective_unverified':
+            return None, 'STRICT_REAL_INPUT_REQUIRED'
+        return evidence, None
 
     @staticmethod
     def _inspect_evidence(fixture, evidence, now, checks):
         if type(evidence) is PreparationEvidence and evidence.expectation is None and evidence.declaration is None:
+            if evidence.failure_reason is not None:
+                checks['snapshot'] = check('blocked', evidence.failure_reason)
             return None, False
         # Lazy import: a schedule-only deployment reports missing evidence without
         # requiring a domain checkout. No runtime path discovery or sys.path changes.
@@ -225,7 +371,7 @@ class PreparationService:
         if declaration is None:
             return None, False
         result = check_input_snapshot(declaration, expected, clock=lambda: now)
-        for name in INPUT_FIELDS:
+        for name in (*INPUT_FIELDS, 'freshness', 'source_authentication'):
             value = getattr(result, name)
             checks[name] = check(value.status, value.reason_code)
         if result.input_status is not None:

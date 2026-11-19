@@ -50,6 +50,8 @@ export function CurrentProcessingContext({fixture,data}:{fixture:UpcomingFixture
       <p className="small">Source-alignment observations are dated {assessment.source_alignment.audit_date}; source bytes are not checked at request time. Per-configuration rosters and row-level probabilities are not retained here; no independent cohort reconstruction is claimed. Metadata read at {assessment.read_at_utc} is not fitting, publication or activation time; those remain unknown.</p>
     </>}
     <p><a href="/?view=admin#retrospective-calibration">Open FR36 reliability diagrams in Admin</a></p>
-    <p className="small">The link alone establishes no correspondence. No curves are built from this match. Named execution inputs and fitted-transform evidence are not supplied by this processing metadata; no preparation candidate is substituted. Original strict snapshot unpassed; predictions_available=false.</p>
+    {data.execution_scope==='local_strict_forecast'
+      ? <p className="small">This local execution used the checked strict snapshot. The saved record contains the selected model versions.</p>
+      : <p className="small">The link alone establishes no correspondence. No curves are built from this match. Named execution inputs and fitted-transform evidence are not supplied by this processing metadata; no preparation candidate is substituted. Original strict snapshot unpassed; predictions_available=false.</p>}
   </section>;
 }
