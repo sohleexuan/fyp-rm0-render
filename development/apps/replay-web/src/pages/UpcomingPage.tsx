@@ -38,7 +38,8 @@ export function UpcomingPage() {
   const fixtures = data?.items.filter(f => !f.kickoff_at_utc || Date.parse(f.kickoff_at_utc) > now) ?? [];
   const filtered = searchTeams(fixtures, query);
   const selected = fixtures.find(f => f.provider_match_id === selectedId);
-  const due = data && now >= Date.parse(data.next_refresh_at_utc);
+  const archived = data?.schedule_mode === 'archive';
+  const due = data?.next_refresh_at_utc && now >= Date.parse(data.next_refresh_at_utc);
   return <div className="replay-layout upcoming-layout">
     <aside className="catalog-rail" aria-labelledby="upcoming-heading">
       <div className="section-label">01 / FIND A FIXTURE</div>
@@ -49,10 +50,11 @@ export function UpcomingPage() {
       {notice && <p role="status" className="favourites-notice small">{notice}</p>}
       {loading ? <p role="status" className="async-state">Loading upcoming fixtures…</p> : failed ? <p role="alert" className="async-state error-state">The fixtures service could not be reached or verified. Try refreshing later.</p> : data && <>
         <div className="fixture-freshness small" role="status">
-          <strong>{data.state === 'stale' ? 'Stale fixtures — update delayed' : data.state === 'unavailable' ? 'Fixtures unavailable' : due ? 'Refresh due — showing last retrieved fixtures' : data.cached ? 'Cached provider fixtures' : 'Provider fixtures retrieved'}</strong>
+          <strong>{data.state === 'stale' ? 'Stale fixtures — update delayed' : data.state === 'unavailable' ? 'Fixtures unavailable' : archived ? 'Archived provider fixtures' : due ? 'Refresh due — showing last retrieved fixtures' : data.cached ? 'Cached provider fixtures' : 'Provider fixtures retrieved'}</strong>
           {data.issue && <p>{ISSUES[data.issue]}</p>}
-          <p>{data.retrieved_at_utc ? `Retrieved ${localKickoff(data.retrieved_at_utc)}` : 'No successful retrieval yet.'}</p>
-          <p>Next provider refresh eligible: {localKickoff(data.next_refresh_at_utc)}. Cached for five minutes; provider data may be delayed.</p>
+          <p>{data.retrieved_at_utc ? <>Source retrieved <time dateTime={data.retrieved_at_utc}>{utcLabel(data.retrieved_at_utc)}</time></> : 'No successful retrieval yet.'}</p>
+          <p>Viewed at <time dateTime={data.checked_at_utc}>{utcLabel(data.checked_at_utc)}</time></p>
+          {data.next_refresh_at_utc && <p>Next provider refresh eligible: {localKickoff(data.next_refresh_at_utc)}. Cached for five minutes; provider data may be delayed.</p>}
           {data.warnings.length > 0 && <p>Some invalid or non-EPL records were omitted.</p>}
         </div>
         {data.state !== 'unavailable' && <>

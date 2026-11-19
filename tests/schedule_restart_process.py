@@ -1,7 +1,8 @@
 """One real process serving the hosted factory through HTTPS ASGI test requests.
 
-Only upstream transports are doubled. Authentication, validation, source archive,
-accepted snapshot persistence and hosted startup composition use repository code.
+Upstream transports return test captures. The strict variant supplies a fixture
+binding that must remain unused by schedule routes. Authentication, capture
+validation, snapshot persistence and hosted composition use repository code.
 """
 from copy import deepcopy
 from datetime import datetime, timedelta, timezone
@@ -25,8 +26,8 @@ from fyp_replay_api import source_archive, upcoming
 from fyp_replay_api.admin_auth import COOKIE_NAME, hash_password
 from fyp_replay_api.development_history_db import PreviewStore
 from fyp_replay_api.provider_input import digest
+from fyp_replay_api.strict_history import StrictFixtureSelection, StrictFixtureSource
 
-MATCH_ID = 560643
 REFRESHED_KICKOFF = '2026-11-20T12:30:00Z'
 ORIGIN = 'https://schedule-restart-local.test'
 HEADERS = {'Origin': ORIGIN, 'X-FYP-Admin': '1'}
@@ -48,6 +49,7 @@ class OfflineProvider(RetainedProvider):
     def __init__(self, payload, *, allowed):
         super().__init__(payload)
         self.allowed = allowed
+        self.csv_calls = 0
 
     def fetch_season_capture(self, year=None):
         if not self.allowed:
@@ -56,26 +58,37 @@ class OfflineProvider(RetainedProvider):
         return super().fetch_season_capture(year)
 
 
-def build_app(database, state_directory, mode):
+def build_app(database, state_directory, mode, match_id, strict):
     clock = Clock()
     packaged = json.loads((ROOT / 'development/.runtime/fr3-current-season/season-2502.json').read_bytes())
     payload = deepcopy(packaged['payload'])
-    selected = next(match for match in payload['matches'] if match['id'] == MATCH_ID)
+    selected = next(match for match in payload['matches'] if match['id'] == match_id)
     selected['utcDate'] = REFRESHED_KICKOFF
     provider = OfflineProvider(payload, allowed=mode == 'refresh')
     aliases = upcoming.load_aliases()
     archived_client = source_archive.ArchivedSeasonClient
 
+    def fetch_csv(year):
+        provider.csv_calls += 1
+        assert provider.allowed, 'Restart GET must not acquire an upstream CSV'
+        return response_capture('football-data.co.uk', csv_from_payload(provider.payload, aliases), year)
+
     class OfflineArchivedClient(archived_client):
         def __init__(self, client, archive, clock, **options):
-            super().__init__(client, archive, clock,
-                csv_capture=lambda year: response_capture('football-data.co.uk',
-                    csv_from_payload(provider.payload, aliases), year), **options)
+            super().__init__(client, archive, clock, csv_capture=fetch_csv, **options)
 
     source_archive.ArchivedSeasonClient = OfflineArchivedClient
     upcoming.FootballDataClient = lambda *args, **kwargs: provider
     upcoming.utc_now = clock.now
     cloud_app.configured_store = lambda: PreviewStore(database)
+    if strict:
+        from fyp_replay_api import strict_release_config
+
+        def forecast_evidence(_fixture):
+            raise AssertionError('Schedule reads and refreshes must not use forecast evidence')
+
+        binding = StrictFixtureSelection(forecast_evidence, clock.now())
+        strict_release_config.configured_strict_source = lambda: StrictFixtureSource({match_id: binding})
     password = secrets.token_urlsafe(24)
     os.environ.update(FYP_ADMIN_USERNAME='schedule-restart-admin',
         FYP_ADMIN_PASSWORD_HASH=hash_password(password), FYP_ADMIN_ORIGIN=ORIGIN,
@@ -89,14 +102,15 @@ def build_app(database, state_directory, mode):
     return app, provider, clock, password, packaged
 
 
-def capture_state(app, client, provider):
+def capture_state(app, client, provider, match_id):
     response = client.get('/api/v1/upcoming-fixtures')
     assert response.status_code == 200, response.text
     service = app.state.upcoming_service
     entry = service.results._load(service.anchor)
     upcoming = response.json()
-    selected = next(item for item in upcoming['items'] if item['provider_match_id'] == MATCH_ID)
+    selected = next(item for item in upcoming['items'] if item['provider_match_id'] == match_id)
     return dict(upcoming=upcoming, kickoff=selected['kickoff_at_utc'], entry=deepcopy(entry), provider_calls=provider.request_count,
+        csv_calls=provider.csv_calls,
         local_cache_exists=(service.results.directory / 'season-2502.json').is_file())
 
 
@@ -105,13 +119,18 @@ def main():
     database = LocalDatabase(**config['database'])
     state_directory = Path(config['state_directory'])
     assert not (state_directory / 'schedule/season-2502.json').exists()
-    app, provider, clock, password, packaged = build_app(database, state_directory, config['mode'])
+    match_id = config['match_id']
+    app, provider, clock, password, packaged = build_app(
+        database, state_directory, config['mode'], match_id, config['strict'],
+    )
+    assert (app.state.development_preview.strict_preflight is not None) == config['strict']
     store = PostgresScheduleSnapshots(database)
     output = dict(pid=os.getpid(), mode=config['mode'], initial_state_directory_empty=True)
     with TestClient(app, base_url=ORIGIN) as client:
         assert client.get('/').status_code == 200
-        initial = capture_state(app, client, provider)
+        initial = capture_state(app, client, provider, match_id)
         output['initial'] = initial
+        assert initial['provider_calls'] == initial['csv_calls'] == 0
         if config['mode'] == 'refresh':
             # With no accepted row, startup uses the exact packaged payload and
             # acquisition time. It never labels the old capture as a new fetch.
@@ -122,13 +141,16 @@ def main():
                 json={'username': 'schedule-restart-admin', 'password': password})
             assert login.status_code == 200 and COOKIE_NAME in client.cookies
             assert 'Secure' in login.headers['set-cookie']
-            url = f'/api/v1/admin/upcoming-fixtures/{MATCH_ID}/refresh'
+            url = f'/api/v1/admin/upcoming-fixtures/{match_id}/refresh'
             refreshed = client.post(url, headers=HEADERS, json={})
             assert refreshed.status_code == 200, refreshed.text
             assert refreshed.json()['state'] == 'refreshed', refreshed.text
             output['refresh_response'] = refreshed.json()
-            accepted = capture_state(app, client, provider)
+            accepted = capture_state(app, client, provider, match_id)
             assert accepted['kickoff'] == REFRESHED_KICKOFF
+            assert accepted['provider_calls'] == accepted['csv_calls'] == 1
+            assert datetime.fromisoformat(accepted['upcoming']['retrieved_at_utc']) > datetime.fromisoformat(
+                initial['upcoming']['retrieved_at_utc'])
             assert len(accepted['entry']['source_captures']) == 2
             assert store.latest(2502, now=clock.now(), aliases=app.state.upcoming_service.aliases) == accepted['entry']
             output['accepted'] = accepted
@@ -144,19 +166,21 @@ def main():
             assert failed.json()['state'] == 'failed', failed.text
             assert failed.json()['reason_code'] == 'SOURCE_CONFLICT', failed.text
             output['failed_response'] = failed.json()
-            after_failure = capture_state(app, client, provider)
+            after_failure = capture_state(app, client, provider, match_id)
             assert after_failure['entry'] == accepted['entry']
             assert store.latest(2502, now=clock.now(), aliases=app.state.upcoming_service.aliases) == accepted['entry']
             output['after_failure'] = after_failure
         else:
             assert provider.request_count == 0
             assert initial['kickoff'] == REFRESHED_KICKOFF
-            fetched = datetime.fromisoformat(initial['entry']['record']['fetched_at_utc'])
-            clock.offset = fetched + timedelta(seconds=301) - datetime.now(timezone.utc)
-            stale = capture_state(app, client, provider)
+            clock.offset = timedelta(minutes=6)
+            stale = capture_state(app, client, provider, match_id)
             assert stale['upcoming']['state'] == 'stale'
             assert stale['upcoming']['retrieved_at_utc'] == initial['upcoming']['retrieved_at_utc']
+            assert datetime.fromisoformat(stale['upcoming']['checked_at_utc']) >= (
+                datetime.fromisoformat(initial['upcoming']['checked_at_utc']) + timedelta(minutes=6))
             assert stale['entry'] == initial['entry'] and provider.request_count == 0
+            assert provider.csv_calls == 0
             output['expired'] = stale
     with database.connect() as connection:
         connection.execute('SET TRANSACTION READ ONLY')

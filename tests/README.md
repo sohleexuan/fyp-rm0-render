@@ -213,6 +213,13 @@ No hosted database URI or credentials are accepted by the fixture. Each
 connection checks the local cluster and database identity; the cluster is
 stopped on teardown.
 
+`test_strict_schedule_generation.py` replays the authenticated 560642 capture at
+the schedule transport boundary. Set `FYP_TEST_STRICT_SCHEDULE_CONFIG` to its
+release configuration before kickoff. With `FYP_TEST_REAL_MODEL_RUNTIME=1` and
+`FYP_CLOUD_WORKER_PYTHON` pointing to the retained worker environment, the test
+also executes and saves a forecast through the hosted application. Schedule
+revision cases use separate disposable databases and never start a worker.
+
 `test_cloud_result_linking.py` restores the exact retained prediction for match
 560614 into that disposable database, with no initial result/link rows. Only
 that historical import temporarily disables the local current-clock insert

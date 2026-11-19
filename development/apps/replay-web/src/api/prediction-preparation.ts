@@ -10,6 +10,7 @@ import {notifySessionCleared} from './admin';
 // Status/reason pairs are a transport contract, not browser-side readiness rules.
 export const PREPARATION_REASONS = {
   SCHEDULE_CURRENT: ['passed', 'The server has a current schedule listing.'],
+  SCHEDULE_ACCEPTED_FIXTURE: ['passed', 'The fixture comes from the last accepted schedule. The strict snapshot has a separate freshness check.'],
   SCHEDULE_STALE: ['unknown', 'The schedule update failed. Refresh fixtures before relying on preparation checks.'],
   SCHEDULE_UNAVAILABLE: ['unknown', 'The server could not obtain a usable schedule.'],
   FIXTURE_NOT_IN_UPCOMING_WINDOW: ['blocked', 'This match is no longer in the server upcoming window. Refresh fixtures.'],
@@ -21,6 +22,7 @@ export const PREPARATION_REASONS = {
   STRICT_HISTORY_EVIDENCE_MISSING: ['blocked', 'The server has no strict history evidence for this match.'],
   STRICT_HISTORY_EVIDENCE_INVALID: ['blocked', 'The supplied fixture, history or capture evidence is invalid.'],
   STRICT_SCORE_ARCHIVE_INVALID: ['blocked', 'The archived score versions or capture receipts could not be verified.'],
+  STRICT_FIXTURE_REVISION_MISMATCH: ['blocked', 'The accepted fixture no longer matches the teams, kickoff or status in this strict snapshot.'],
   STRICT_ARCHIVE_FACTS_MISSING: ['blocked', 'Archived scores were verified. Actual full-time timestamps and independent league coverage are required for a strict snapshot.'],
   CORE_HISTORY_INCOMPLETE: ['blocked', 'A complete league inventory and all of its prior results must be available by the input cutoff.'],
   EVIDENCE_MODE_MISMATCH: ['blocked', 'The supplied source identifiers and declared evidence mode do not agree.'],
@@ -178,10 +180,10 @@ type FreshnessItem = PreparationCheck & {
 export const LOCAL_CHECK_LABELS = {local_history: 'Local history', historical_publication: 'Historical publication evidence'} as const;
 const CLOCK_REASONS = ['INVALID_CLOCK', 'SERVER_CLOCK_UNAVAILABLE', 'INVALID_CHECK_TIME'];
 const FIELD_REASONS: Record<keyof typeof CHECK_LABELS, readonly string[]> = {
-  schedule: ['SCHEDULE_CURRENT', 'SCHEDULE_STALE', 'SCHEDULE_UNAVAILABLE'],
+  schedule: ['SCHEDULE_CURRENT', 'SCHEDULE_ACCEPTED_FIXTURE', 'SCHEDULE_STALE', 'SCHEDULE_UNAVAILABLE'],
   fixture_link: ['FIXTURE_LINK_MISSING', 'FIXTURE_LINK_MATCHED', 'FIXTURE_LINK_MISMATCH', 'FIXTURE_NOT_IN_UPCOMING_WINDOW', 'LOCAL_FIXTURE_LINK_UNVERIFIED'],
   snapshot: ['SNAPSHOT_MISSING', 'SNAPSHOT_PRESENT', 'EVIDENCE_READ_FAILED', 'SNAPSHOT_CHECK_UNAVAILABLE', 'LOCAL_SNAPSHOT_CANDIDATE',
-    'STRICT_HISTORY_EVIDENCE_MISSING', 'STRICT_HISTORY_EVIDENCE_INVALID', 'STRICT_SCORE_ARCHIVE_INVALID',
+    'STRICT_HISTORY_EVIDENCE_MISSING', 'STRICT_HISTORY_EVIDENCE_INVALID', 'STRICT_SCORE_ARCHIVE_INVALID', 'STRICT_FIXTURE_REVISION_MISMATCH',
     'STRICT_ARCHIVE_FACTS_MISSING', 'CORE_HISTORY_INCOMPLETE', 'EVIDENCE_MODE_MISMATCH', 'FIXTURE_NOT_PREDICTABLE',
     'INPUT_CUTOFF_AFTER_CHECK'],
   contract: ['SNAPSHOT_CHECK_UNAVAILABLE', 'SNAPSHOT_CONTRACT_VALID', 'INVALID_SNAPSHOT', 'SNAPSHOT_BINDING_MISMATCH',

@@ -75,6 +75,8 @@ class StrictHistoryReader:
                                        failure_reason=reason, score_archive=score_archive)
 
         kickoff = fixture.kickoff_at_utc
+        if fixture.status in ('POSTPONED', 'CANCELLED'):
+            return failure('FIXTURE_NOT_PREDICTABLE')
         if kickoff is not None and kickoff <= instant(self.clock()):
             return failure('FIXTURE_NOT_PREDICTABLE')
 
@@ -87,8 +89,9 @@ class StrictHistoryReader:
 
         try:
             evidence = source(fixture)
-        except SourceArchiveError:
-            return failure('STRICT_SCORE_ARCHIVE_INVALID')
+        except SourceArchiveError as error:
+            return failure('STRICT_FIXTURE_REVISION_MISMATCH' if error.code == 'SOURCE_TARGET_FIXTURE_MISMATCH'
+                           else 'STRICT_SCORE_ARCHIVE_INVALID')
         except (FeatureError, PredictionError):
             return failure('STRICT_HISTORY_EVIDENCE_INVALID')
         if evidence is None:

@@ -200,11 +200,17 @@ def hosted_admin(settings, control, *, local_isolated=False, archive_mode=False)
     @admin.get('/runtime-stats')
     def runtime_stats():
         stats = cgroup_stats()
+        probes = app.state.source_availability.status()['sources']
+        probe_requests = sum(probe['requests_made'] for probe in probes)
         if archive_mode:
-            probes = app.state.source_availability.status()['sources']
             provider = app.state.upcoming_service.provider
             stats.update(source_mode='archive', archive_reads=provider.local_reads,
-                         provider_requests=sum(probe['requests_made'] for probe in probes))
+                         provider_requests=probe_requests)
+        else:
+            client = app.state.upcoming_service.results.client
+            stats.update(source_mode='provider', schedule_api_requests=client.request_count,
+                         schedule_csv_requests=client.csv_request_count,
+                         provider_requests=client.request_count + client.csv_request_count + probe_requests)
         return stats
 
     @admin.get('/data-sources')
@@ -375,8 +381,14 @@ def create_app():
     local_isolated = bool(os.environ.get(LOCAL_HISTORY_CONFIG_ENV))
     if local_isolated and (strict is None or not settings.loopback_http):
         raise ValueError('CLOUD_LOCAL_DATABASE_REQUIRES_STRICT_LOOPBACK')
+    offline_flag = os.environ.get('FYP_STRICT_FORECAST_OFFLINE_SCHEDULE', '0')
+    if offline_flag not in ('0', '1'):
+        raise ValueError('INVALID_STRICT_OFFLINE_SCHEDULE_MODE')
+    offline_schedule = offline_flag == '1'
+    if offline_schedule and (strict is None or not local_isolated):
+        raise ValueError('STRICT_OFFLINE_SCHEDULE_REQUIRES_LOCAL_HISTORY')
     control = build_retained_control(DEVELOPMENT)
-    app = hosted_admin(settings, control, local_isolated=local_isolated, archive_mode=strict is not None)
+    app = hosted_admin(settings, control, local_isolated=local_isolated, archive_mode=offline_schedule)
     config = load_config()
     state_directory = Path(os.environ.get('FYP_CLOUD_STATE_DIR', '/tmp/fyp-cloud'))
     if not state_directory.is_absolute():
@@ -384,7 +396,9 @@ def create_app():
     schedule_directory = state_directory / 'schedule'
     schedule_directory.mkdir(parents=True, exist_ok=True)
     history_store = configured_store()
-    if strict is None:
+    if offline_schedule:
+        schedule = strict.offline_schedule(clock=utc_now)
+    else:
         original_cache = DEVELOPMENT / config.value['schedule_cache']
         from cloud_schedule import PostgresScheduleSnapshots
         from fyp_replay_api.source_archive import ArchivedSeasonClient, PostgresSourceArchive
@@ -406,6 +420,7 @@ def create_app():
                 shutil.copyfile(original_cache / 'fetch-log.jsonl', log)
         anchor = results.restore(capture).summary
         schedule = ObservedSchedule(results, anchor, utc_now)
+    if strict is None:
         reader = LocalHistoryReader(
             utc_now,
             LocalHistorySettings(
@@ -416,9 +431,9 @@ def create_app():
             source_archive=source_archive,
         )
     else:
-        schedule = strict.offline_schedule(clock=utc_now)
         reader = StrictHistoryReader(utc_now, strict)
     preparation = PreparationService(schedule, reader, prepared_input_enabled=strict is None,
+                                     strict_schedule=strict is not None,
                                      model_check=registered_model_check(control, ORIGINAL))
     runner = CloudPreviewProcess(DEVELOPMENT, work_directory=state_directory / 'workers')
     preview = PreviewService(

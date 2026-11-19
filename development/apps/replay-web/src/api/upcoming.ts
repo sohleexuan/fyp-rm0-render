@@ -35,7 +35,8 @@ export interface UpcomingFixture {
 }
 export interface UpcomingResponse {
   schema_version: 'upcoming-fixtures-v1'; source: 'football-data.org'; state: 'available' | 'empty' | 'stale' | 'unavailable';
-  issue: string | null; retrieved_at_utc: string | null; checked_at_utc: string; next_refresh_at_utc: string;
+  schedule_mode?: 'provider' | 'archive';
+  issue: string | null; retrieved_at_utc: string | null; checked_at_utc: string; next_refresh_at_utc: string | null;
   window_start_date: string; window_end_date_exclusive: string; cached: boolean; warnings: string[]; items: UpcomingFixture[];
 }
 function ensure(value: unknown): asserts value { if (!value) throw new Error('The fixtures response could not be verified.'); }
@@ -77,7 +78,10 @@ export function parseUpcoming(value: unknown): UpcomingResponse {
   ensure(data.schema_version === 'upcoming-fixtures-v1' && data.source === 'football-data.org');
   ensure(['available', 'empty', 'stale', 'unavailable'].includes(data.state as string));
   ensure(data.issue === null || typeof data.issue === 'string' && Object.hasOwn(CURRENT_ISSUES, data.issue));
-  timestamp(data.retrieved_at_utc); timestamp(data.checked_at_utc, false); timestamp(data.next_refresh_at_utc, false);
+  timestamp(data.retrieved_at_utc); timestamp(data.checked_at_utc, false);
+  ensure(data.schedule_mode === undefined || data.schedule_mode === 'provider' || data.schedule_mode === 'archive');
+  if (data.schedule_mode === 'archive') ensure(data.next_refresh_at_utc === null);
+  else timestamp(data.next_refresh_at_utc, false);
   date(data.window_start_date); date(data.window_end_date_exclusive); ensure(data.window_start_date < data.window_end_date_exclusive);
   ensure(typeof data.cached === 'boolean' && Array.isArray(data.warnings) && data.warnings.every(w => ['INVALID_RECORDS_OMITTED', 'NON_EPL_RECORDS_OMITTED'].includes(w)));
   ensure(Array.isArray(data.items) && data.items.length <= 500);

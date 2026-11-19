@@ -1,6 +1,6 @@
 """Build strict inputs from one accepted local collection; never fetch on a page read."""
 from contextlib import closing
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from functools import partial
 import hashlib
 import json
@@ -17,7 +17,7 @@ from .local_history import _configuration
 from .source_archive import API_SOURCE, CSV_SOURCE, _canonical, _digest, _fixture_info, _require, _utc
 from .strict_score_archive import ArchivedScoreSource, ArchivedScoreEvidence, INITIAL_API, INITIAL_CSV
 from .transport_proof import TransportVerifier, load_proof, read_capture
-from .upcoming import UpcomingService, load_aliases, team, utc_now
+from .upcoming import UpcomingResponse, load_aliases, project, team, upcoming_window, utc_now
 
 
 def _packet(cycle, role, source, endpoint, params):
@@ -167,19 +167,30 @@ def accept_collection(cycle, fixture, configuration_path, mapping_path, *, histo
 
 
 class _ArchivedSeasonListing:
-    def __init__(self, source):
-        self.source = source
-        self.local_reads = 0
+    """Immutable season capture with a newly evaluated match window on every read."""
 
-    def fetch_matches(self, start, end):
-        self.local_reads += 1
-        return self.source.season_payload()
+    def __init__(self, source, clock):
+        self.clock = clock
+        self.provider = self
+        payload, self.retrieved_at = source.season_capture()
+        self.items, self.warnings = project(payload, load_aliases())
+        self.local_reads = 1
 
+    def fixtures(self, query=''):
+        now = self.clock()
+        start = now.date()
+        usable = self.retrieved_at <= now
+        items = upcoming_window(self.items, query, now) if usable else []
+        return UpcomingResponse(
+            schedule_mode='archive', state=('available' if items else 'empty') if usable else 'unavailable',
+            issue=None if usable else 'PROVIDER_UNAVAILABLE',
+            retrieved_at_utc=self.retrieved_at if usable else None, checked_at_utc=now,
+            next_refresh_at_utc=None,
+            window_start_date=start, window_end_date_exclusive=start + timedelta(days=14),
+            cached=True, warnings=self.warnings if usable else [], items=items,
+        )
 
-class _ArchiveUpcomingService(UpcomingService):
-    def cached_fixtures(self, query=''):
-        # Reload only the verified local archive when the listing cache expires.
-        return self.fixtures(query)
+    cached_fixtures = fixtures
 
 
 class CollectedHistorySource(CompletedArchiveSource):
@@ -220,15 +231,17 @@ class CollectedHistorySource(CompletedArchiveSource):
                                                 legacy_completion=completions)
 
     def offline_schedule(self, clock=utc_now):
-        schedule = _ArchiveUpcomingService(_ArchivedSeasonListing(self), clock=clock)
-        schedule.fixtures()
-        return schedule
+        return _ArchivedSeasonListing(self, clock)
 
     def season_payload(self):
+        payload, _ = self.season_capture()
+        return payload
+
+    def season_capture(self):
         record, raw = read_capture(self.cycle, 'season_fixtures')
         doc, _ = _accepted(self.history_directory)
         _require(record == doc['captures']['season_fixtures'], 'COLLECTED_CAPTURE_MISMATCH')
-        return json.loads(raw)
+        return json.loads(raw), _utc(record['response_received_at_utc'])
 
     def _read_inputs(self, fixture):
         scores = self.scores(fixture)

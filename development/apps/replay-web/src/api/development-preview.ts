@@ -5,6 +5,7 @@ import {parseReceipt} from './development-history';
 import type {SaveReceipt} from './development-history';
 
 export const PREVIEW_REASONS: Record<string,string> = {
+  STRICT_FIXTURE_REVISION_MISMATCH:'The accepted fixture changed. This strict snapshot cannot be used for generation.',
   PREVIEW_CLEANUP_UNCONFIRMED:'The previous preview process has not been confirmed stopped and reaped. Another preview cannot start.',
   PREVIEW_PROCESS_BUSY:'The previous preview process is still being tracked. Another preview cannot start.',
   PREVIEW_RUNTIME_CLOSED:'The local preview runtime has been closed. No new preview can start.',

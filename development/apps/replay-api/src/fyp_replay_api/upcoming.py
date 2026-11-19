@@ -223,16 +223,22 @@ def check_match_conditions(item: FixtureData, now: datetime) -> MatchConditionCh
 class UpcomingResponse(DTO):
     schema_version: Literal["upcoming-fixtures-v1"] = "upcoming-fixtures-v1"
     source: Literal["football-data.org"] = "football-data.org"
+    schedule_mode: Literal["provider", "archive"] = "provider"
     state: Literal["available", "empty", "stale", "unavailable"]
     issue: str | None
     retrieved_at_utc: datetime | None
     checked_at_utc: datetime
-    next_refresh_at_utc: datetime
+    next_refresh_at_utc: datetime | None
     window_start_date: date
     window_end_date_exclusive: date
     cached: bool
     warnings: list[str]
     items: list[UpcomingFixture]
+
+
+def schedule_allows_preparation(listing, *, strict=False):
+    return listing.state in ('available', 'empty') or (
+        strict and listing.state == 'stale' and listing.issue == 'CACHE_EXPIRED')
 
 
 def identifier(value):
@@ -367,6 +373,24 @@ def project(payload, aliases):
     return items, sorted(warnings)
 
 
+def upcoming_window(items, query, now):
+    start, end = now.date(), now.date() + timedelta(days=14)
+    selected = []
+    search = query.strip().casefold()
+    for item in items:
+        when = item.provider_utc_date
+        if when is not None and not (start <= when.date() < end):
+            continue
+        if item.status == "TIMED" and when is not None and when <= now:
+            continue
+        names = (item.home_team.name, item.home_team.short_name or "",
+                 item.away_team.name, item.away_team.short_name or "")
+        if any(search in name.casefold() for name in names):
+            selected.append(UpcomingFixture(**item.model_dump(), condition_checks=check_match_conditions(item, now)))
+    return sorted(selected, key=lambda item: (
+        item.provider_utc_date or datetime.max.replace(tzinfo=UTC), item.provider_match_id))
+
+
 class UpcomingService:
     def __init__(self, provider: Provider, clock: Callable[[], datetime] = utc_now, aliases=None):
         self.provider, self.clock = provider, clock
@@ -400,21 +424,7 @@ class UpcomingService:
                     self._next_attempt = self.clock() + timedelta(minutes=1)
             now = self.clock()
             usable = self._retrieved is not None and now - self._retrieved <= timedelta(hours=1)
-            items = []
-            if usable:
-                for item in self._items:
-                    when = item.provider_utc_date
-                    # Re-evaluate time on every cached read; do not show a started fixture as upcoming.
-                    if when is not None and not (start <= when.date() < end):
-                        continue
-                    if item.status == "TIMED" and when is not None and when <= now:
-                        continue
-                    names = (item.home_team.name, item.home_team.short_name or "", item.away_team.name, item.away_team.short_name or "")
-                    if not any(query.strip().casefold() in name.casefold() for name in names):
-                        continue
-                    # Cache only validated schedule data; results belong to this response's clock.
-                    items.append(UpcomingFixture(**item.model_dump(), condition_checks=check_match_conditions(item, now)))
-            items.sort(key=lambda item: (item.provider_utc_date or datetime.max.replace(tzinfo=UTC), item.provider_match_id))
+            items = upcoming_window(self._items, query, now) if usable else []
             read_issue = self._issue
             if not _refresh and due and read_issue is None:
                 read_issue = 'CACHE_EXPIRED' if self._retrieved else 'CACHE_EMPTY'

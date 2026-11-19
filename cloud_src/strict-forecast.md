@@ -46,17 +46,25 @@ The hosted entry uses `FYP_ADMIN_USERNAME`, `FYP_ADMIN_PASSWORD_HASH` and
 and a direct TLS `FYP_CLOUD_DATABASE_URL`. `FYP_CLOUD_SSLROOTCERT` overrides
 the bundled database CA. Source authentication uses the separate trust
 configuration in the manifest. Archived strict preparation and generation do
-not require provider credentials. The public `POST /inference` stays disabled.
+not require provider credentials. In the default schedule mode, the homepage
+reads the last accepted schedule from PostgreSQL or the packaged fallback.
+Administrator Refresh data uses `FOOTBALL_DATA_API_KEY`, the existing collection
+and persistence path. A refresh can change the current fixture without
+replacing the evidence or cutoff bound to a strict forecast. The public
+`POST /inference` stays disabled.
 
 For local release acceptance, set `FYP_ADMIN_LOOPBACK_HTTP=1` and
 `FYP_CLOUD_LOCAL_HISTORY_CONFIG` to the isolated Windows loopback database
 configuration. The entry binds to `127.0.0.1` in this mode. The configuration
 uses the existing DPAPI-protected application credentials and verifies the
 database, role, port and cluster identity on connection.
+Set `FYP_STRICT_FORECAST_OFFLINE_SCHEDULE=1` for local replay of the
+authenticated schedule without provider refresh. The original response
+receipt supplies the retrieval time. Each view reports its own time.
 
 There is no new migration for strict forecast storage or SHAP retention.
 The existing `cloud_src/init.sql` provisions `fr3_preview.records` and
-`fr3_preview.saved_shap_results`. A fresh database running the legacy
-live-collection path also uses `source_archive.sql` and `accepted_schedule.sql`.
+`fr3_preview.saved_shap_results`. A fresh database in the default schedule
+mode also uses `source_archive.sql` and `accepted_schedule.sql`.
 Keep all evidence, private keys, database files and local credentials outside
 the deployment source tree.

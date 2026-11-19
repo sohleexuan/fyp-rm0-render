@@ -226,6 +226,7 @@ class ArchivedSeasonClient:
         self.archive = archive
         self.clock = clock
         self.csv_capture = csv_capture or self._fetch_csv
+        self.csv_request_count = 0
         self.last_captures = None
 
     @property
@@ -273,6 +274,7 @@ class ArchivedSeasonClient:
                 _require(resolved_year == year, 'SOURCE_CAPTURE_SEASON_MISMATCH')
             provider['requested_season_year'] = resolved_year
             provider_receipt = self.archive.save(provider)
+            self.csv_request_count += 1
             csv_receipt = self.archive.save(self.csv_capture(resolved_year))
             self.last_captures = [provider_receipt, csv_receipt]
             return payload

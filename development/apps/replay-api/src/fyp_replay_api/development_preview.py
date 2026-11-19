@@ -24,7 +24,7 @@ from .refresh_status import empty_counts, public_attempt, safe_reason, unavailab
 from .current_validation import empty_status
 from .controlled_models import VersionError, verify_pin
 from .upcoming import (UpcomingFixture, UpcomingResponse, ProviderFailure, check_match_conditions,
-                       project, timestamp)
+                       project, schedule_allows_preparation, timestamp)
 
 
 def fixture_identity(fixture):
@@ -72,7 +72,7 @@ class PreviewService:
         self.model_control = model_control
         self.strict_preflight = strict_preflight
         self.history_service = None
-        self.anchor = schedule.anchor if strict_preflight is None else None
+        self.anchor = getattr(schedule, 'anchor', None)
         self.season_identity = ((self.anchor.season_id, self.anchor.season_start_date, self.anchor.season_end_date)
                                 if self.anchor is not None else None)
         self.identities = {f.provider_match_id:fixture_identity(f) for f in schedule.cached_fixtures().items}
@@ -117,9 +117,12 @@ class PreviewService:
         if reason: return None, None, reason
         conditions=check_match_conditions(fixture,self.clock())
         if not conditions.all_passed:
+            if self.strict_preflight is not None and conditions.match_status.status == 'blocked':
+                return None, None, conditions.match_status.reason_code
             reason=next(c.reason_code for c in (conditions.kickoff,conditions.match_status,conditions.team_mapping) if c.status!='passed')
             return None, None, reason
-        if listing.state != 'available': return None, None, 'SCHEDULE_NOT_FRESH'
+        if not schedule_allows_preparation(listing, strict=self.strict_preflight is not None):
+            return None, None, 'SCHEDULE_NOT_FRESH'
         if self.strict_preflight is not None:
             evidence, reason = self.strict_preflight(match_id, fixture)
             if reason:
@@ -408,7 +411,7 @@ class PreviewService:
 
     def validation_warnings(self):
         with self._lock:
-            if not self.enabled or self.strict_preflight is not None: return empty_status()
+            if not self.enabled or self.anchor is None: return empty_status()
             if self.refreshing:
                 body = empty_status(True)
                 body['state'] = 'busy'
@@ -423,7 +426,7 @@ class PreviewService:
                 body['provider_gets'] = getattr(self.schedule.results.client, 'request_count', None)
                 return body
             body = unavailable_status()
-            if not self.enabled or self.strict_preflight is not None: return body
+            if not self.enabled or self.anchor is None: return body
             body.update(enabled=True, state='ready', reason_code=None,
                 target_season=dict(season_id=self.anchor.season_id, season_label=self.anchor.season_label),
                 provider_gets=getattr(self.schedule.results.client, 'request_count', None))
@@ -455,8 +458,10 @@ class PreviewService:
     def refresh(self, match_id):
         with self._lock:
             if not self.enabled: return self.base(match_id, 'disabled', 'DEVELOPMENT_MODE_DISABLED')
-            if self.strict_preflight is not None:
+            if self.anchor is None:
                 return self.base(match_id, 'blocked', 'STRICT_ARCHIVE_REFRESH_UNAVAILABLE')
+            if self.strict_preflight is not None and (self.active is not None or self._preparing is not None):
+                return self.base(match_id, 'blocked', 'PREVIEW_BUSY')
             # Resolve reads the cache lock held during acquisition. Coalesce
             # before resolving, so duplicate actions and status remain prompt.
             if self.refreshing: return self.base(match_id, 'refreshing', 'REFRESH_ALREADY_RUNNING')

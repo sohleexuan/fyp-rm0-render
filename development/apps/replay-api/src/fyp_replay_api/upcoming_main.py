@@ -32,6 +32,7 @@ def create_app(service=None, *, evidence_reader=None, local_history_settings=Non
     app.state.current_results = current_results
     app.state.preparation_service = PreparationService(
         app.state.upcoming_service, evidence_reader,
+        strict_schedule=strict_history_source is not None,
         model_check=registered_model_check(controlled_model_service, model_artifact_root))
     app.include_router(preparation_router)
     app.include_router(inference_router)

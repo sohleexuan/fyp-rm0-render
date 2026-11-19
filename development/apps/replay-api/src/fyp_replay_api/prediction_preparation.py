@@ -14,7 +14,7 @@ from fastapi.responses import JSONResponse
 
 from pydantic import Field
 
-from .upcoming import DTO, MatchConditionChecks, UpcomingFixture, check_match_conditions
+from .upcoming import DTO, MatchConditionChecks, UpcomingFixture, check_match_conditions, schedule_allows_preparation
 from .current_season import CurrentSeasonSummary
 from .provider_input import ProviderObservedChecks
 from .prepared_comparison import PreparedInput,project_prepared_input
@@ -180,12 +180,14 @@ def registered_model_check(control=None, artifact_root=None):
 
 
 class PreparationService:
-    def __init__(self, upcoming, evidence_reader=None, *, prepared_input_enabled=False, model_check=None):
+    def __init__(self, upcoming, evidence_reader=None, *, prepared_input_enabled=False, model_check=None,
+                 strict_schedule=False):
         if type(prepared_input_enabled)is not bool:raise ValueError('INVALID_PREPARED_INPUT_MODE')
         self.upcoming = upcoming
         self.evidence_reader = MissingEvidenceReader() if evidence_reader is None else evidence_reader
         self.prepared_input_enabled=prepared_input_enabled
         self.model_check = model_check
+        self.strict_schedule = strict_schedule
 
     def inspect(self, match_id,*,include_prepared_input=False):
         response, _ = self.inspect_with_evidence(match_id, include_prepared_input=include_prepared_input)
@@ -196,7 +198,8 @@ class PreparationService:
         schedule = self.upcoming.cached_fixtures()
         fixture = next((f for f in schedule.items if f.provider_match_id == match_id), None)
         checks = {
-            'schedule': check('passed', 'SCHEDULE_CURRENT') if schedule.state in ('available', 'empty')
+            'schedule': check('passed', 'SCHEDULE_ACCEPTED_FIXTURE' if schedule.state == 'stale' else 'SCHEDULE_CURRENT')
+                        if schedule_allows_preparation(schedule, strict=self.strict_schedule)
                         else check('unknown', 'SCHEDULE_STALE' if schedule.state == 'stale' else 'SCHEDULE_UNAVAILABLE'),
             'fixture_link': check('unknown', 'FIXTURE_LINK_MISSING'),
             'snapshot': check('missing', 'SNAPSHOT_MISSING'),
@@ -208,7 +211,7 @@ class PreparationService:
         }
         mode, snapshot_passed, local_data, score_archive = None, False, None, None
         evidence = None
-        # Stale listings remain useful for display, but do not confer preparation passes.
+        # A strict snapshot has its own freshness check. The accepted listing supplies the fixture identity.
         if fixture is not None and checks['schedule'].status == 'passed':
             try:
                 evidence = self.evidence_reader.read(fixture.model_copy(deep=True))

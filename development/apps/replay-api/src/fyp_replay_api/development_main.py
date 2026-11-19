@@ -40,11 +40,11 @@ def create_app(settings=None, *, enabled=None, results=None, anchor=None,
     app.state.calibration=calibration_service if calibration_service is not None else CalibrationService(enabled=enabled)
     if not enabled:app.state.calibration.enabled=False
     offline_schedule = getattr(strict_history_source, 'offline_schedule', None)
-    if callable(offline_schedule):
+    if callable(offline_schedule) and results is None:
         schedule = offline_schedule(clock=clock)
         reader = None
     else:
-        if enabled and strict_history_source is not None:
+        if enabled and strict_history_source is not None and results is None:
             raise ValueError('STRICT_ARCHIVE_SCHEDULE_REQUIRED')
         if results is None:
             # One shared client, at most TWO GETs for this deliberately bounded run.
@@ -74,6 +74,7 @@ def create_app(settings=None, *, enabled=None, results=None, anchor=None,
                                                 input_cutoff_utc=strict_input_cutoff_utc)
     preparation=PreparationService(
         schedule, preparation_reader, prepared_input_enabled=enabled and strict_history_source is None,
+        strict_schedule=strict_history_source is not None,
         model_check=registered_model_check(app.state.model_control, app.state.model_versions.root))
     app.state.preparation_service=preparation
     service=PreviewService(schedule,reader,enabled=enabled,runner=runner,model_control=app.state.model_control,
