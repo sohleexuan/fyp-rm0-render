@@ -1,8 +1,8 @@
 """Compare a collected strict history with its accepted OddsPapi revision ledger."""
 from datetime import datetime, timezone
 
-from .collected_history import _accepted, _odds_packets, _packet
-from .completion_ledger import BULK, MISSING, SCOPE, bound_roster, materialize, read_completion_ledger
+from .collected_history import _accepted, _history_scopes, _odds_packets, _packet
+from .completion_ledger import BULK, MISSING, bound_roster, materialize, read_completion_ledger
 from .source_archive import _digest, _require, _utc
 
 
@@ -15,18 +15,18 @@ def _different_end(left, right):
     return (None if left is None else _utc(left)) != (None if right is None else _utc(right))
 
 
-def _observe_unaccepted_review(cycle, selected, links, original, cutoff):
+def _observe_unaccepted_review(cycle, selected, links, original, cutoff, *, scope):
     """Report a retained comparison without advancing the accepted revision ledger."""
     try:
-        receipt, raw = _packet(cycle, 'completion_review', 'oddspapi', BULK, SCOPE)
+        receipt, raw = _packet(cycle, 'completion_review', 'oddspapi', BULK, scope)
     except FileNotFoundError:
         return None
     observed = _utc(receipt['ingested_at_utc'])
     if observed > cutoff:
         return None
     _require(receipt['capture_id'] != selected['capture_id'], 'COMPLETION_REVIEW_CAPTURE_REUSED')
-    capture = dict(receipt, parameters=SCOPE, received_at_utc=receipt['response_received_at_utc'])
-    versions = materialize(((capture, raw),), links, original)
+    capture = dict(receipt, parameters=scope, received_at_utc=receipt['response_received_at_utc'])
+    versions = materialize(((capture, raw),), links, original, scope=scope)
     return dict(
         capture_id=receipt['capture_id'], received_at_utc=receipt['response_received_at_utc'],
         ingested_at_utc=receipt['ingested_at_utc'], raw_sha256=receipt['raw_sha256'],
@@ -45,7 +45,8 @@ def read_collected_completion_ledger(cycle, cutoff, *, legacy_ledger, legacy_bin
     accepted = _utc(stamp)
     if accepted > cutoff:
         return dict(complete=False, reason=MISSING, batches=[], versions={})
-    completion, rows, _ = _odds_packets(cycle)
+    scopes = _history_scopes(cycle, history)
+    completion, rows, _ = _odds_packets(cycle, scopes=scopes)
     binding = history['bindings']
     links = {link['completion_fixture_id']: link for link in binding['matches']}
     original = {row['fixtureId']: row for row in rows}
@@ -74,7 +75,10 @@ def read_collected_completion_ledger(cycle, cutoff, *, legacy_ledger, legacy_bin
     if not ledger['batches']:
         return ledger
     _, legacy_links, _, _ = bound_roster(legacy_bindings, legacy_completion)
-    _require(_matches(links.values()) == _matches(legacy_links.values())
+    # A later fixture can have additional completed matches. Their accepted
+    # collection is its full baseline; the older ledger only revises its own
+    # independently bound subset, preserving every existing fixture identity.
+    _require(_matches(legacy_links.values()).items() <= _matches(links.values()).items()
              and completion['capture_id'] not in {b['capture_id'] for b in ledger['batches']},
              'COMPLETION_LEDGER_ROSTER_MISMATCH')
     previous_changes = []
@@ -105,7 +109,8 @@ def read_collected_completion_ledger(cycle, cutoff, *, legacy_ledger, legacy_bin
                  roster_count=len(links), missing_fixture_ids=[], raw_sha256=completion['raw_sha256'],
                  acceptance_source='collected-strict-history-v1', binding_sha256=binding['content_sha256'])
     try:
-        review = _observe_unaccepted_review(cycle, completion, links, original, cutoff)
+        review_scope = {key: value for key, value in scopes[0].items() if key != 'statusId'}
+        review = _observe_unaccepted_review(cycle, completion, links, original, cutoff, scope=review_scope)
     except (OSError, ValueError, KeyError, TypeError):
         # This capture has no revision acceptance and cannot supersede the ledger.
         review = dict(revision_accepted=False, reason='COMPLETION_REVIEW_INVALID')

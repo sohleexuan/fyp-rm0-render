@@ -57,22 +57,28 @@ def verified_pair(directory, filename, receipt_name, digest_field):
     return original, receipt
 
 
+def add_capture(files, capture, target):
+    files[f'{target}/captures.sqlite'] = read_database(capture / 'captures.sqlite')
+    for role in (*CAPTURE_ROLES, COMPARISON_ROLE):
+        original = capture / 'captures' / role
+        if role == COMPARISON_ROLE and not original.exists():
+            continue
+        prefix = f'{target}/captures/{role}'
+        files[f'{prefix}/response.raw'], files[f'{prefix}/capture.json'] = verified_pair(
+            original, 'response.raw', 'capture.json', 'raw_sha256')
+        if role in CAPTURE_ROLES:
+            files[f'{prefix}/proof.json'] = (original / 'proof.json').read_bytes()
+
+
 def archived_files(configuration, public_key_mount, ca_mount):
     config = json.loads(configuration.read_bytes())
     if config['schema_version'] != 'strict-forecast-release-v1':
         raise ValueError('Unsupported accepted release manifest version')
     root = configuration.parent
     capture = relative_source(root, config['capture_directory'])
-    files = {'archive/authenticated/captures.sqlite': read_database(capture / 'captures.sqlite')}
-    for role in (*CAPTURE_ROLES, COMPARISON_ROLE):
-        original = capture / 'captures' / role
-        if role == COMPARISON_ROLE and not original.exists():
-            continue
-        prefix = f'archive/authenticated/captures/{role}'
-        files[f'{prefix}/response.raw'], files[f'{prefix}/capture.json'] = verified_pair(
-            original, 'response.raw', 'capture.json', 'raw_sha256')
-        if role in CAPTURE_ROLES:
-            files[f'{prefix}/proof.json'] = (original / 'proof.json').read_bytes()
+    files = {}
+    capture_targets = {capture: 'archive/authenticated'}
+    add_capture(files, capture, capture_targets[capture])
 
     completion = config['completion_archive']
     ledger = relative_source(root, completion['ledger'])
@@ -93,6 +99,10 @@ def archived_files(configuration, public_key_mount, ca_mount):
         if type(match_id) is not int or match_id < 1 or match_id in seen_ids:
             raise ValueError('Invalid fixture ID in the accepted manifest')
         seen_ids.add(match_id)
+        fixture_capture = relative_source(root, row.get('capture_directory', config['capture_directory']))
+        if fixture_capture not in capture_targets:
+            capture_targets[fixture_capture] = f'archive/authenticated-{match_id}'
+            add_capture(files, fixture_capture, capture_targets[fixture_capture])
         cutoff = row['information_cutoff_utc']
         if datetime.fromisoformat(cutoff).utcoffset() != timezone.utc.utcoffset(None):
             raise ValueError(f'Information cutoff is not UTC for {match_id}')
@@ -104,13 +114,16 @@ def archived_files(configuration, public_key_mount, ca_mount):
         files[f'{target}/accepted-schedules.json'], files[f'{target}/export-receipt.json'] = verified_pair(
             schedules.parent, schedules.name, 'export-receipt.json', 'export_sha256')
         files[f'{target}/policy/policy.sqlite'] = read_database(policy / 'policy.sqlite')
-        fixtures.append(dict(
+        fixture = dict(
             provider_match_id=match_id,
             information_cutoff_utc=cutoff,
             history_directory=f'{target}/history',
             accepted_schedules=f'{target}/accepted-schedules.json',
             freshness_policy=f'{target}/policy',
-        ))
+        )
+        if fixture_capture != capture:
+            fixture['capture_directory'] = capture_targets[fixture_capture]
+        fixtures.append(fixture)
     if type(config['schedule_fixture_id']) is not int or config['schedule_fixture_id'] not in seen_ids:
         raise ValueError('Schedule fixture is absent from the accepted manifest')
 

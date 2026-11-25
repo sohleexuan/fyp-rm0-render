@@ -6,6 +6,7 @@ from datetime import datetime, timedelta, timezone
 import pytest
 
 from fyp_replay_api.transport_proof import TransportVerifier, canonical, sha, verify_proof
+from fyp_replay_api.completed_score_archive import COMPLETION_FILTERS
 
 
 @pytest.fixture
@@ -41,7 +42,8 @@ def sample(tmp_path):
     public.write_bytes(key.public_key().public_bytes(serialization.Encoding.PEM,
                                                      serialization.PublicFormat.SubjectPublicKeyInfo))
     verifier = TransportVerifier(public, ca_file)
-    expected = dict(capture_id='synthetic-a', endpoint='https://api.oddspapi.io/v4/fixtures', parameters={},
+    expected = dict(capture_id='synthetic-a', endpoint='https://api.oddspapi.io/v4/fixtures',
+                    parameters={k: str(v) for k, v in COMPLETION_FILTERS.items()},
                     raw_sha256=sha(b'[]'), role='historical_completions', source='oddspapi', http_status=200,
                     request_started_at_utc=now.isoformat(), response_received_at_utc=now.isoformat(),
                     ingested_at_utc=now.isoformat())
@@ -90,7 +92,7 @@ def test_recover_from_signed_wire_and_restore_proof_projection_without_network(s
     cycle = tmp_path/'cycle'
     monkeypatch.setattr(background, 'observer', lambda authority: key)
     monkeypatch.setattr(background, 'TransportVerifier', lambda public: verifier)
-    monkeypatch.setattr(background, 'observe', lambda r: (before_commit, b'[]', peer))
+    monkeypatch.setattr(background, 'observe', lambda r, filters: (before_commit, b'[]', peer))
     with monkeypatch.context() as crash:
         def stop(*args):
             raise RuntimeError('simulated process interruption')
@@ -135,7 +137,7 @@ def test_unsigned_legacy_row_is_quarantined_through_rate_limited_recollection(sa
                    (old_id, role, b'[]', canonical(dict(capture, capture_id=old_id)), b'{}', canonical(peer)))
     monkeypatch.setattr(background, 'observer', lambda authority: key)
     monkeypatch.setattr(background, 'TransportVerifier', lambda pin: verifier)
-    def limited(role):
+    def limited(role, filters):
         raise background.RateLimited(65)
     monkeypatch.setattr(background, 'observe', limited)
     with pytest.raises(background.RateLimited):
@@ -144,7 +146,7 @@ def test_unsigned_legacy_row_is_quarantined_through_rate_limited_recollection(sa
     with sqlite3.connect(cycle/'captures.sqlite') as db:
         assert db.execute('SELECT id, role FROM captures').fetchall() == [(old_id, 'incomplete-' + old_id)]
         assert db.execute('SELECT COUNT(*) FROM tls_evidence').fetchone() == (0,)
-    monkeypatch.setattr(background, 'observe', lambda selected: (fresh, b'[]', peer))
+    monkeypatch.setattr(background, 'observe', lambda selected, filters: (fresh, b'[]', peer))
     background.collect(cycle, role, tmp_path)
     assert read_capture(cycle, role)[0]['capture_id'] == new_id
     assert load_proof(cycle, role)['observation']['payload']['capture']['capture_id'] == new_id

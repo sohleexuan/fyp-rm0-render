@@ -76,10 +76,17 @@ def load_strict_source(configuration, *, public_key=None, ca_bundle=None, requir
         raise ValueError('STRICT_RELEASE_CONFIG_INVALID')
     selections = {}
     for row in fixtures:
-        _fields(row, 'provider_match_id information_cutoff_utc history_directory accepted_schedules freshness_policy')
+        expected = 'provider_match_id information_cutoff_utc history_directory accepted_schedules freshness_policy'
+        if type(row) is dict and 'capture_directory' in row:
+            expected += ' capture_directory'
+        _fields(row, expected)
         match_id = row['provider_match_id']
         if type(match_id) is not int or match_id <= 0 or match_id in selections:
             raise ValueError('STRICT_RELEASE_FIXTURE_INVALID')
+        fixture_capture = _path(root, row['capture_directory'], directory=True) if 'capture_directory' in row else capture
+        _path(fixture_capture, 'captures.sqlite')
+        if any(trust.is_relative_to(fixture_capture) for trust in (key, roots)):
+            raise ValueError('STRICT_RELEASE_TRANSPORT_INVALID')
         history = _path(root, row['history_directory'], directory=True)
         _path(history, 'history.sqlite')
         schedules = _path(root, row['accepted_schedules'])
@@ -95,7 +102,7 @@ def load_strict_source(configuration, *, public_key=None, ca_bundle=None, requir
                 raise ValueError('STRICT_RELEASE_FIXTURE_INVALID')
         except (OSError, sqlite3.Error, TypeError, ValueError, KeyError) as error:
             raise ValueError('STRICT_RELEASE_FIXTURE_INVALID') from error
-        source = CollectedHistorySource(capture, history_directory=history, accepted_schedules=schedules,
+        source = CollectedHistorySource(fixture_capture, history_directory=history, accepted_schedules=schedules,
                                         freshness_policy=policy, completion_archive=completion, verifier=verifier)
         selections[match_id] = StrictFixtureSelection(source, cutoff)
 

@@ -36,14 +36,15 @@ def bound_roster(binding_directory, completion_directory):
                                                         _utc(receipt['ingested_at_utc']))
 
 
-def capture_rows(receipt, raw):
+def capture_rows(receipt, raw, *, scope=None):
+    scope = SCOPE if scope is None else scope
     _require(receipt['raw_sha256'] == hashlib.sha256(raw).hexdigest()
              and _utc(receipt['request_started_at_utc']) <= _utc(receipt['received_at_utc']),
              'COMPLETION_LEDGER_HTTP_RECEIPT_INVALID')
     body = json.loads(raw)
     detail = receipt['endpoint'] == DETAIL
     _require((detail and set(receipt['parameters']) == {'fixtureId'})
-             or (receipt['endpoint'] == BULK and receipt['parameters'] == SCOPE),
+             or (receipt['endpoint'] == BULK and receipt['parameters'] == scope),
              'COMPLETION_LEDGER_REQUEST_INVALID')
     if receipt['http_status'] == 404:
         _require(body['error']['code'] == 'FIXTURE_NOT_FOUND', 'COMPLETION_LEDGER_HTTP_ERROR')
@@ -58,11 +59,11 @@ def capture_rows(receipt, raw):
     return indexed
 
 
-def materialize(captures, links, original):
+def materialize(captures, links, original, *, scope=None):
     """A missing list member requires a direct ID receipt, independent of date and status."""
     bulk_receipt, bulk_raw = captures[0]
     _require(bulk_receipt['endpoint'] == BULK, 'COMPLETION_LEDGER_BULK_REQUIRED')
-    indexed = capture_rows(bulk_receipt, bulk_raw)
+    indexed = capture_rows(bulk_receipt, bulk_raw, scope=scope)
     found = {fid: (bulk_receipt, indexed[fid]) for fid in links if fid in indexed}
     needed = links.keys() - found.keys()
     attempted = set()
@@ -71,7 +72,7 @@ def materialize(captures, links, original):
         _require(receipt['endpoint'] == DETAIL and fid in needed and fid not in attempted,
                  'COMPLETION_LEDGER_ID_LOOKUP_INVALID')
         attempted.add(fid)
-        row = capture_rows(receipt, raw).get(fid)
+        row = capture_rows(receipt, raw, scope=scope).get(fid)
         if row is not None:
             found[fid] = receipt, row
     _require(attempted == needed, 'COMPLETION_LEDGER_ID_LOOKUP_REQUIRED')

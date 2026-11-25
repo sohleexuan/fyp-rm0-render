@@ -1,4 +1,4 @@
-"""Background-only batch collector for the 560643 EPL strict archive."""
+"""Background-only batch collector for archived EPL strict forecast inputs."""
 import argparse
 import base64
 from contextlib import closing
@@ -115,8 +115,31 @@ def secret(name):
     return value
 
 
-def observe(role):
-    source, endpoint, filters = QUERIES[role]
+def requested_filters(cycle, role, fixture_id, verifier):
+    source, _, defaults = QUERIES[role]
+    if fixture_id is None or source != 'oddspapi':
+        return defaults
+    from .completed_score_archive import fixture_query_scopes
+    season, raw = read_capture(cycle, 'season_fixtures')
+    season_source, endpoint, parameters = QUERIES['season_fixtures']
+    if (season['source'], season['endpoint'], season['parameters'], season['http_status']) != (
+            season_source, endpoint, parameters, 200):
+        raise ValueError('COLLECTED_REQUEST_MISMATCH')
+    status, reason = verify_proof(season, load_proof(cycle, 'season_fixtures'), verifier, now())
+    if status != 'passed':
+        raise ValueError(reason)
+    completion, gap = fixture_query_scopes(json.loads(raw), fixture_id)
+    if role == 'coverage_gap':
+        return gap
+    if role == 'completion_review':
+        return {key: value for key, value in completion.items() if key != 'statusId'}
+    return completion
+
+
+def observe(role, filters=None):
+    source, endpoint, defaults = QUERIES[role]
+    if filters is None:
+        filters = defaults
     url = urlsplit(endpoint)
     if url.hostname != HOSTS[source] or url.scheme != 'https':
         raise ValueError('UNEXPECTED_HOST')
@@ -168,10 +191,13 @@ def observe(role):
     return capture, raw, observation
 
 
-def collect(cycle, role, authority):
+def collect(cycle, role, authority, *, fixture_id=None):
     directory = _directory(cycle, role)
     key = observer(authority)
     verifier = TransportVerifier(authority/'observer-public.pem')
+    filters = requested_filters(cycle, role, fixture_id, verifier)
+    source, endpoint, _ = QUERIES[role]
+    expected_request = (source, endpoint, {k: str(v) for k, v in filters.items()})
     directory.mkdir(parents=True, exist_ok=True)
     with closing(sqlite3.connect(cycle/'captures.sqlite', timeout=90)) as db:
         db.execute('PRAGMA synchronous=FULL')
@@ -201,7 +227,7 @@ def collect(cycle, role, authority):
                     db.execute('BEGIN IMMEDIATE')
                     current = db.execute('SELECT id FROM captures WHERE role=?', (role,)).fetchone()
             if not current:
-                capture, raw, peer = observe(role)
+                capture, raw, peer = observe(role, filters)
                 verifier.verify_peer(dict(peer, capture=capture), HOSTS[capture['source']])
                 db.execute('INSERT INTO captures VALUES (?,?,?,NULL,?,?)',
                            (capture['capture_id'], role, raw, canonical(capture), canonical(peer)))
@@ -226,6 +252,8 @@ def collect(cycle, role, authority):
                 db.execute('UPDATE tls_evidence SET admitted=? WHERE id=?', (canonical(proof), cid))
             else:
                 capture, proof = json.loads(capture_doc), json.loads(admitted)
+            if (capture['source'], capture['endpoint'], capture['parameters']) != expected_request:
+                raise ValueError('COLLECTED_REQUEST_MISMATCH')
     status, reason = verify_proof(capture, proof, verifier, now())
     if status != 'passed':
         raise ValueError(reason)
@@ -247,11 +275,13 @@ if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('cycle', type=Path)
     parser.add_argument('--role', choices=tuple(QUERIES))
+    parser.add_argument('--fixture-id', type=int,
+                        help='Derive OddsPapi windows from this fixture in the signed season capture.')
     args = parser.parse_args()
     for role in ((args.role,) if args.role else QUERIES):
         for attempt in range(3):
             try:
-                collect(args.cycle, role, authority_dir())
+                collect(args.cycle, role, authority_dir(), fixture_id=args.fixture_id)
                 break
             except RateLimited as error:
                 print(role, 'HTTP 429, retry delay in seconds', error.delay, flush=True)

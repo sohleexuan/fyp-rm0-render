@@ -111,6 +111,37 @@ def test_bundle_requires_independent_trust_files(configured_release, monkeypatch
     assert used == [(public_key, ca_bundle)]
 
 
+def test_fixture_capture_override_keeps_shared_default_and_uses_selected_schedule(configured_release, monkeypatch):
+    path, config = configured_release
+    separate = path.parent/'second-cycle'
+    separate.mkdir()
+    (separate/'captures.sqlite').touch()
+    config['fixtures'][1]['capture_directory'] = 'second-cycle'
+    config['schedule_fixture_id'] = 560643
+    path.write_text(json.dumps(config))
+    monkeypatch.setattr(release, 'TransportVerifier', lambda *_: object())
+    selected = release.load_strict_source(path)
+    assert selected.selections[560642].source.cycle == path.parent/'captures'
+    assert selected.selections[560643].source.cycle == separate
+    assert selected._offline_schedule.__self__ is selected.selections[560643].source
+    assert selected.selections[560642].cutoff_utc == datetime(2026, 11, 19, 8, 35, tzinfo=timezone.utc)
+    assert selected.selections[560643].cutoff_utc == datetime(2026, 11, 19, 8, 32, tzinfo=timezone.utc)
+
+
+def test_override_capture_cannot_supply_the_trusted_key(configured_release, monkeypatch):
+    path, config = configured_release
+    separate = path.parent/'second-cycle'
+    separate.mkdir()
+    (separate/'captures.sqlite').touch()
+    (separate/'collector.pem').touch()
+    config['fixtures'][1]['capture_directory'] = 'second-cycle'
+    config['transport']['public_key'] = 'second-cycle/collector.pem'
+    path.write_text(json.dumps(config))
+    monkeypatch.setattr(release, 'TransportVerifier', lambda *_: object())
+    with pytest.raises(ValueError, match='STRICT_RELEASE_TRANSPORT_INVALID'):
+        release.load_strict_source(path)
+
+
 @pytest.mark.parametrize(('change', 'reason'), [
     ('duplicate_fixture', 'STRICT_RELEASE_FIXTURE_INVALID'),
     ('other_binding', 'STRICT_RELEASE_FIXTURE_INVALID'),

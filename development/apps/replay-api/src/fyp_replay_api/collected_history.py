@@ -12,7 +12,7 @@ from epl_prediction.features import build_feature_snapshot
 from epl_prediction.serialization import content_sha256
 
 from .archive_authentication import bound_inventory
-from .completed_score_archive import CompletedArchiveSource, COMPLETION_FILTERS, GAP_FILTERS, ODDS_NAMES
+from .completed_score_archive import CompletedArchiveSource, ODDS_NAMES, fixture_query_scopes
 from .local_history import _configuration
 from .source_archive import API_SOURCE, CSV_SOURCE, _canonical, _digest, _fixture_info, _require, _utc
 from .strict_score_archive import ArchivedScoreSource, ArchivedScoreEvidence, INITIAL_API, INITIAL_CSV
@@ -37,10 +37,11 @@ def _score_packets(cycle, year):
     return {INITIAL_API: api, INITIAL_CSV: csv}, {INITIAL_API: json.loads(api_raw), INITIAL_CSV: csv_raw}
 
 
-def _odds_packets(cycle):
+def _odds_packets(cycle, *, scopes):
     endpoint = 'https://api.oddspapi.io/v4/fixtures'
-    completion, raw = _packet(cycle, 'historical_completions', 'oddspapi', endpoint, COMPLETION_FILTERS)
-    gap, gap_raw = _packet(cycle, 'coverage_gap', 'oddspapi', endpoint, GAP_FILTERS)
+    completion_filters, gap_filters = scopes
+    completion, raw = _packet(cycle, 'historical_completions', 'oddspapi', endpoint, completion_filters)
+    gap, gap_raw = _packet(cycle, 'coverage_gap', 'oddspapi', endpoint, gap_filters)
     empty = json.loads(gap_raw)
     if gap['http_status'] == 404:
         _require(isinstance(empty, dict) and empty.get('error', {}).get('code') == 'FIXTURE_NOT_FOUND',
@@ -51,6 +52,15 @@ def _odds_packets(cycle):
     _require(type(rows) is list and len({r['fixtureId'] for r in rows}) == len(rows),
              'COMPLETION_VERSIONS_MISMATCH')
     return completion, rows, gap
+
+
+def _history_scopes(cycle, history):
+    fixture = history['fixture']
+    receipt, raw = _packet(cycle, 'season_fixtures', API_SOURCE,
+                           'https://api.football-data.org/v4/competitions/PL/matches',
+                           {'season': int(fixture['season_label'][:4])})
+    _require(receipt == history['captures']['season_fixtures'], 'COLLECTED_CAPTURE_MISMATCH')
+    return fixture_query_scopes(json.loads(raw), fixture['provider_match_id'])
 
 
 def _accepted(history_directory):
@@ -93,7 +103,9 @@ def _make_document(cycle, fixture, configuration_path, mapping_path):
     cutoff = max(_utc(row['ingested_at_utc']) for row in receipts.values())
     _require(cutoff < fixture.kickoff_at_utc and fixture.status == 'TIMED', 'FIXTURE_NOT_PREDICTABLE')
     matches, selected = ArchivedScoreSource.select_matches(fixture, cutoff, receipts, bodies)
-    completion, rows, gap = _odds_packets(cycle)
+    scopes = fixture_query_scopes(bodies[INITIAL_API], fixture.provider_match_id)
+    completion, rows, gap = _odds_packets(cycle, scopes=scopes)
+    _, gap_filters = scopes
     api = receipts[INITIAL_API]
     by_id = {m['id']: m for m in bodies[INITIAL_API]['matches']}
     by_identity = {(ODDS_NAMES[r['participant1Name']], ODDS_NAMES[r['participant2Name']], _utc(r['startTime'])): r
@@ -109,8 +121,6 @@ def _make_document(cycle, fixture, configuration_path, mapping_path):
                           score_version_sha256=score.provider_version_sha256, csv_version_sha256=score.csv_version_sha256,
                           completion_fixture_id=row['fixtureId'], completion_version_sha256=_digest(row),
                           completed_at_utc=row['trueEndTime']))
-    _require(not any(_utc(GAP_FILTERS['from']) <= _utc(row['utcDate']) < _utc(GAP_FILTERS['to'])
-                     for row in by_id.values()), 'COVERAGE_GAP_NOT_EMPTY')
     bindings = dict(schema_version='completed-score-bindings-v1', target_provider_match_id=fixture.provider_match_id,
                     selected_versions_sha256=_digest(selected), completion_capture_id=completion['capture_id'],
                     completion_raw_sha256=completion['raw_sha256'], matches=links)
@@ -119,7 +129,7 @@ def _make_document(cycle, fixture, configuration_path, mapping_path):
                     before_date=fixture.kickoff_at_utc.date().isoformat(), expected_match_ids=sorted(m.match_id for m in matches),
                     full_season_fixture_count=len(by_id), prior_date_match_count=len(matches),
                     football_data_capture_id=api['capture_id'], football_data_raw_sha256=api['raw_sha256'],
-                    gap_from=GAP_FILTERS['from'], gap_to=GAP_FILTERS['to'], gap_capture_id=gap['capture_id'],
+                    gap_from=gap_filters['from'], gap_to=gap_filters['to'], gap_capture_id=gap['capture_id'],
                     gap_raw_sha256=gap['raw_sha256'], gap_fixture_ids=[], binding_sha256=bindings['content_sha256'])
     coverage['content_sha256'] = _digest(coverage)
     configuration = _configuration(Path(configuration_path).read_bytes())
@@ -249,7 +259,8 @@ class CollectedHistorySource(CompletedArchiveSource):
             return None
         doc, accepted = _accepted(self.history_directory)
         receipts, bodies = self.scores._read_captures(scores.cutoff_utc, fixture.season_start_date.year)
-        completion, rows, gap = _odds_packets(self.cycle)
+        scopes = fixture_query_scopes(bodies[INITIAL_API], fixture.provider_match_id)
+        completion, rows, gap = _odds_packets(self.cycle, scopes=scopes)
         _require({r['role']: r for r in (*receipts.values(), completion, gap)} == doc['captures'],
                  'COLLECTED_CAPTURE_MISMATCH')
         commit = {'ingested_at_utc': accepted}

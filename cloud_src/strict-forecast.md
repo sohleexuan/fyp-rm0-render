@@ -71,6 +71,11 @@ the deployment source tree.
 
 ## Render Free archive restore
 
+Each fixture may specify its own `capture_directory` when its accepted inputs
+come from a later collection. Omitting it keeps the manifest's shared capture
+directory. The packer copies each distinct collection once and preserves each
+fixture's original history, cutoff, schedule export and freshness policy.
+
 Run `python cloud_src/pack_strict_forecast.py <accepted-manifest> <output-directory>`
 to create an XZ archive, its Base64 text, a file inventory and a release report.
 The packer keeps the accepted cutoffs and original bytes of the evidence,

@@ -1,6 +1,7 @@
 """Strict prospective history from committed score, completion and schedule evidence."""
 from contextlib import closing
 import csv
+from datetime import timedelta
 import hashlib
 import io
 import json
@@ -40,6 +41,39 @@ ODDS_NAMES = {
 
 def _read_json(directory, name):
     return json.loads((directory / name).read_bytes())
+
+
+def fixture_query_scopes(season_payload, provider_match_id):
+    """Derive both OddsPapi queries from the independent full EPL season inventory."""
+    matches = season_payload['matches']
+    league = season_payload['competition']
+    by_id = {row['id']: row for row in matches}
+    pairs = {(row['homeTeam']['id'], row['awayTeam']['id']) for row in matches}
+    teams = {team_id for pair in pairs for team_id in pair}
+    _require(league['id'] == 2021 and league['code'] == 'PL'
+             and len(matches) == len(by_id) == len(pairs) == 380 and len(teams) == 20
+             and all(home != away for home, away in pairs), 'COVERAGE_SEASON_INCOMPLETE')
+    _require(provider_match_id in by_id, 'SOURCE_TARGET_FIXTURE_MISMATCH')
+    season = by_id[provider_match_id]['season']
+    _require(all(row['competition']['id'] == 2021 and row['competition']['code'] == 'PL'
+                 and row['season']['id'] == season['id']
+                 and row['season']['startDate'] == season['startDate'] for row in matches),
+             'COVERAGE_SEASON_INCOMPLETE')
+    start = _utc(season['startDate'] + 'T00:00:00Z')
+    boundary = _utc(by_id[provider_match_id]['utcDate']).replace(hour=0, minute=0, second=0, microsecond=0)
+    kickoffs = [_utc(row['utcDate']) for row in matches]
+    prior = [kickoff for kickoff in kickoffs if kickoff < boundary]
+    _require(prior and min(kickoffs) >= start, 'COVERAGE_RESULT_SET_MISMATCH')
+    latest = max(prior)
+    split = latest.replace(hour=0, minute=0, second=0, microsecond=0) + timedelta(days=1)
+    if split == boundary:
+        # On consecutive matchdays leave a nonempty, independently checked tail.
+        split = latest + timedelta(seconds=1)
+    _require(start < split < boundary, 'COVERAGE_GAP_DOES_NOT_REACH_TARGET')
+    def utc_text(value):
+        return value.isoformat().replace('+00:00', 'Z')
+    return ({'tournamentId': 17, 'statusId': 2, 'from': utc_text(start), 'to': utc_text(split)},
+            {'tournamentId': 17, 'from': utc_text(split), 'to': utc_text(boundary)})
 
 
 def read_odds_capture(directory, filters, *, empty=False):
@@ -175,7 +209,10 @@ class CompletedArchiveSource:
         # Match-day results are outside strict history. The checked empty interval
         # must cover the start of the target's UTC date.
         boundary = _utc(fixture.kickoff_at_utc).replace(hour=0, minute=0, second=0, microsecond=0)
-        _require(_utc(GAP_FILTERS['from']) <= boundary <= _utc(GAP_FILTERS['to']),
+        _, gap_filters = fixture_query_scopes(bodies[INITIAL_API], fixture.provider_match_id)
+        _require(_utc(gap_filters['to']) == boundary and
+                 (gap.get('parameters') == {k: str(v) for k, v in gap_filters.items()}
+                  or gap.get('request_parameters') == gap_filters),
                  'COVERAGE_GAP_DOES_NOT_REACH_TARGET')
         _require(bindings['schema_version'] == 'completed-score-bindings-v1'
                  and bindings['target_provider_match_id'] == fixture.provider_match_id
@@ -203,7 +240,7 @@ class CompletedArchiveSource:
             before_date=fixture.kickoff_at_utc.date().isoformat(), expected_match_ids=expected_ids,
             full_season_fixture_count=380, prior_date_match_count=len(prior),
             football_data_capture_id=api['capture_id'], football_data_raw_sha256=api['raw_sha256'],
-            gap_from=GAP_FILTERS['from'], gap_to=GAP_FILTERS['to'],
+            gap_from=gap_filters['from'], gap_to=gap_filters['to'],
             gap_capture_id=gap['capture_id'], gap_raw_sha256=gap['raw_sha256'],
             gap_fixture_ids=[], binding_sha256=bindings['content_sha256'],
         )
