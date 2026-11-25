@@ -101,12 +101,12 @@ export function DevelopmentHistoryPage(){
     {record&&<article aria-label="Saved development preview details" className="panel" style={{overflowWrap:'anywhere'}}>
       <h3>{record.document.fixture.home_team.name} v {record.document.fixture.away_team.name}</h3>
       <p>Record {record.record_id} · Execution {record.execution_id} · Saved {utcLabel(record.saved_at_utc)}</p>
-      {!strict&&<section aria-label="Final result association">
+      <section aria-label="Final result association">
         <h4>Final result association</h4><VerifiedResult status={record.result_status}/>
         <p className="small">Administrator action: check the retained source and link a verified final score. No data refresh or model execution occurs. General-user access is not implemented.</p>
         <button type="button" disabled={linking} onClick={()=>void linkResult()}>{linking?'Linking verified result…':'Link retained final result (admin)'}</button>
         {linkMessage&&<p role={linkMessage.error?'alert':'status'}>{linkMessage.text}</p>}
-      </section>}
+      </section>
       <p>Season {record.document.fixture.season_label} · Kickoff at generation {utcLabel(record.document.fixture.kickoff_at_utc!)}</p>
       {record.document.evidence_kind==='synthetic_test'&&<p><strong>Synthetic test record. No real model or provider was used.</strong></p>}
       {strict?<section aria-label="Strict forecast input">

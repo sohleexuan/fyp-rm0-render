@@ -10,7 +10,7 @@ from .admin_auth import require_admin
 from .development_history_db import HistoryError
 from .forecast_metrics import RULES,VERSION,calculate,finite,probabilities
 from .provider_input import digest
-from .result_linking_db import statuses
+from .result_linking_db import result_evidence_kind,statuses,verified_execution
 from .upcoming import timestamp,utc_now
 
 TASKS=('wdl','ou','goals');SHA=re.compile('[a-f0-9]{64}')
@@ -97,6 +97,7 @@ def aggregate(rows,*,task=None,pipeline=None,start=None,end=None,computed_at=Non
     buckets={};options={}
     for row in rows:
         document=row['document'];status=row['result_status'];evaluation=status.get('evaluation_eligibility',{})
+        real=verified_execution(document)
         generated=instant(document.get('preview',{}).get('completed_at_utc'));saved=instant(row['saved_at_utc'])
         for selected in TASKS:
             identity=pipeline_identity(document,selected);pid=identity['pipeline_id'];options[pid]=identity
@@ -104,7 +105,7 @@ def aggregate(rows,*,task=None,pipeline=None,start=None,end=None,computed_at=Non
             bucket=buckets.setdefault(pid,{'pipeline':identity,'rows':[]})
             reasons=list(evaluation.get('reason_codes',[]))
             if synthetic_test:reasons=[code for code in reasons if code!='REAL_EXECUTION_REQUIRED']
-            elif document.get('evidence_kind')!='selected_model_execution' and 'REAL_EXECUTION_REQUIRED' not in reasons:reasons.append('REAL_EXECUTION_REQUIRED')
+            elif not real and 'REAL_EXECUTION_REQUIRED' not in reasons:reasons.append('REAL_EXECUTION_REQUIRED')
             if status.get('state')!='verified_result_linked':reasons.append('RESULT_CONFLICT' if status.get('state')=='result_conflict' else 'VERIFIED_RESULT_REQUIRED')
             if (evaluation.get('timing_state')!='passed' or not synthetic_test and status.get('eligible_for_completed_evaluation') is not True) and not reasons:reasons.append('ELIGIBILITY_NOT_ESTABLISHED')
             if digest(document)!=row['content_sha256'] or row['provider_match_id']!=document.get('fixture',{}).get('provider_match_id'):reasons.append('RECORD_CONTENT_INVALID')
@@ -115,7 +116,7 @@ def aggregate(rows,*,task=None,pipeline=None,start=None,end=None,computed_at=Non
             result=status.get('result');actual=None
             if result:
                 f=document['fixture'];identity_result=result.get('identity',{})
-                if (result.get('evidence_kind')!=document.get('evidence_kind') or
+                if (result.get('evidence_kind')!=result_evidence_kind(document.get('evidence_kind')) or
                     any(identity_result.get(k)!=v for k,v in {'provider_match_id':f['provider_match_id'],'season_id':f['season_id'],
                         'home_team_id':f['home_team']['provider_id'],'away_team_id':f['away_team']['provider_id']}.items()) or
                     any(type(result.get(k))is not int or not 0<=result[k]<=100 for k in ('home_goals','away_goals'))):reasons.append('RESULT_INVALID')

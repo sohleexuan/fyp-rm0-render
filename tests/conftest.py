@@ -76,16 +76,22 @@ def postgres_cluster():
 
 
 @pytest.fixture
-def pg_database(postgres_cluster):
+def empty_pg_database(postgres_cluster):
     port, cluster_name = postgres_cluster
     name = 'fyp_archive_' + uuid4().hex
     with psycopg.connect(host='127.0.0.1', port=port, user='postgres', dbname='postgres',
                          autocommit=True, connect_timeout=5) as owner:
         owner.execute(sql.SQL('CREATE DATABASE {}').format(sql.Identifier(name)))
-    with psycopg.connect(host='127.0.0.1', port=port, user='postgres', dbname=name,
+    return LocalDatabase(port, name, cluster_name)
+
+
+@pytest.fixture
+def pg_database(empty_pg_database):
+    database = empty_pg_database
+    with psycopg.connect(host='127.0.0.1', port=database.port, user='postgres', dbname=database.name,
                          autocommit=True, connect_timeout=5,
                          options='-c timezone=UTC') as owner:
         owner.execute((REPOSITORY / 'cloud_src/init.sql').read_text())
         owner.execute((REPOSITORY / 'cloud_src/source_archive.sql').read_text())
         owner.execute((REPOSITORY / 'cloud_src/accepted_schedule.sql').read_text())
-    return LocalDatabase(port, name, cluster_name)
+    return database

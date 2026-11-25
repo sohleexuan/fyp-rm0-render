@@ -64,6 +64,12 @@ def completed_source(archives):
     return CompletedArchiveSource(archives['scores'], archives['completion'], archives['bindings'])
 
 
+@pytest.fixture
+def accepted_cutoff(completed_archives):
+    replay = read_json(completed_archives['bindings'] / 'replay-receipt.json')
+    return instant(replay['new_snapshot']['information_cutoff_utc'])
+
+
 def fingerprints(archives):
     return {str(path): hashlib.sha256(path.read_bytes()).hexdigest()
             for directory in archives.values() for path in directory.rglob('*') if path.is_file()}
@@ -116,7 +122,7 @@ def preparation(archives, fixture, clock):
     return response.json()
 
 
-def test_reads_complete_history_from_exact_archived_versions(completed_archives, target_fixture):
+def test_reads_complete_history_from_exact_archived_versions(completed_archives, target_fixture, accepted_cutoff):
     original = fingerprints(completed_archives)
     evidence = completed_source(completed_archives)(target_fixture)
     assert type(evidence) is StrictHistoryEvidence
@@ -134,18 +140,16 @@ def test_reads_complete_history_from_exact_archived_versions(completed_archives,
         result = match.results[0]
         assert result.observation.first_observed_at >= result.completed_at_utc
         assert result.observation.ingested_at >= result.observation.first_observed_at
-    snapshot = build_feature_snapshot(evidence.fixture, evidence.history,
-                                      as_of_utc=datetime.now(timezone.utc))
+    snapshot = build_feature_snapshot(evidence.fixture, evidence.history, as_of_utc=accepted_cutoff)
     assert validate_snapshot(snapshot).core_ready is True
     assert fingerprints(completed_archives) == original
 
 
-def test_preparation_passes_at_a_real_new_cutoff(completed_archives, target_fixture):
-    before = datetime.now(timezone.utc)
-    assert before < target_fixture.kickoff_at_utc, 'The archived target fixture has already started'
-    body = preparation(completed_archives, target_fixture, lambda: datetime.now(timezone.utc))
-    after = datetime.now(timezone.utc)
-    assert before <= instant(body['checked_at_utc']) <= after
+def test_preparation_passes_at_the_archived_new_cutoff(completed_archives, target_fixture, accepted_cutoff):
+    assert accepted_cutoff < target_fixture.kickoff_at_utc
+    body = preparation(completed_archives, target_fixture, lambda: accepted_cutoff)
+    assert instant(body['checked_at_utc']) == accepted_cutoff
+    assert instant(body['strict_snapshot']['information_cutoff_utc']) == accepted_cutoff
     assert body['snapshot_checks_passed'] is True
     assert body['evidence_mode'] == 'prospective_unverified'
     assert body['predictions_available'] is False

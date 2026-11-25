@@ -114,3 +114,14 @@ This restore needs no new database migration. Keep the existing Render
 database, administrator and provider settings. Leave
 `FYP_STRICT_FORECAST_OFFLINE_SCHEDULE` unset on Render so the homepage
 and administrator refresh keep using the accepted schedule store.
+
+## FR31 final-result association
+
+Strict and selected-model predictions for the same match share one retained
+verified result and its conflict history. The saved prediction keeps its
+original evidence kind and content digest. The application verifies the
+strict snapshot and model bindings before accepting it for evaluation.
+
+For an existing PostgreSQL database, rerun `cloud_src/init.sql` as its owner
+before deploying this change. It updates the result-link identity trigger
+in place. The current result tables and rows require no conversion.

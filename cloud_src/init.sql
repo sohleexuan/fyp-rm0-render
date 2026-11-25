@@ -90,7 +90,9 @@ DECLARE p jsonb; r jsonb;
 BEGIN
     SELECT document INTO STRICT p FROM fr3_preview.records WHERE record_id=NEW.record_id;
     SELECT document INTO STRICT r FROM fr3_preview.final_results WHERE result_id=NEW.result_id;
-    IF r->>'evidence_kind' IS DISTINCT FROM p->>'evidence_kind' OR r->'identity' IS DISTINCT FROM
+    IF r->>'evidence_kind' IS DISTINCT FROM
+       (CASE p->>'evidence_kind' WHEN 'local_strict_prediction' THEN 'selected_model_execution'
+          ELSE p->>'evidence_kind' END) OR r->'identity' IS DISTINCT FROM
        jsonb_build_object('provider',p->'fixture'->'provider','competition_id',p->'fixture'->'competition_id',
           'competition_code',p->'fixture'->'competition_code','provider_match_id',p->'fixture'->'provider_match_id',
           'season_id',p->'fixture'->'season_id','season_start_date',p->'fixture'->'season_start_date',

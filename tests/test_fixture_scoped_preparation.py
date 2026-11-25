@@ -20,7 +20,9 @@ def source():
 
 
 def test_normal_route_resolves_each_cutoff_and_snapshot_from_selected_fixture(source):
-    with TestClient(create_app(strict_history_source=source)) as client:
+    both_accepted = max(binding.cutoff_utc for binding in source.selections.values())
+    schedule = source.offline_schedule(clock=lambda: both_accepted)
+    with TestClient(create_app(schedule, strict_history_source=source)) as client:
         def verify(match_id, home_id, away_id):
             result = client.get(f'/api/v1/upcoming-fixtures/{match_id}/preparation')
             assert result.status_code == 200
@@ -49,7 +51,8 @@ def test_wrong_source_cannot_substitute_another_fixture_binding(source):
     selected = source.selections[560642]
     wrong = StrictFixtureSelection(source.selections[560643].source, selected.cutoff_utc)
     swapped = StrictFixtureSource({560642: wrong}, schedule_source=selected.source)
-    with TestClient(create_app(strict_history_source=swapped)) as client:
+    schedule = swapped.offline_schedule(clock=lambda: selected.cutoff_utc)
+    with TestClient(create_app(schedule, strict_history_source=swapped)) as client:
         body = client.get('/api/v1/upcoming-fixtures/560642/preparation').json()
         assert body['status'] == 'blocked'
         assert body['checks']['snapshot']['reason_code'] == 'STRICT_HISTORY_EVIDENCE_MISSING'

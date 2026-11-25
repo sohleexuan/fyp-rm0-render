@@ -39,7 +39,8 @@ def replay():
 def prepare(replay, archive):
     source = CollectedHistorySource(replay['cycle'], accepted_schedules=archive,
                                     freshness_policy=replay['policy'], completion_archive=replay['completion'])
-    app = create_app(strict_history_source=source, strict_input_cutoff_utc=replay['cutoff'])
+    schedule = source.offline_schedule(clock=lambda: replay['cutoff'])
+    app = create_app(schedule, strict_history_source=source, strict_input_cutoff_utc=replay['cutoff'])
     with TestClient(app) as client:
         response = client.get('/api/v1/upcoming-fixtures/560643/preparation')
     assert response.status_code == 200
@@ -91,7 +92,8 @@ def test_execution_permission_is_independent_of_passed_preparation(replay):
     control.execution_authorized = False
     source = CollectedHistorySource(replay['cycle'], accepted_schedules=replay['archive'],
                                     freshness_policy=replay['policy'], completion_archive=replay['completion'])
-    app = create_app(strict_history_source=source, strict_input_cutoff_utc=replay['cutoff'],
+    schedule = source.offline_schedule(clock=lambda: replay['cutoff'])
+    app = create_app(schedule, strict_history_source=source, strict_input_cutoff_utc=replay['cutoff'],
                      controlled_model_service=control)
     preparation = app.state.preparation_service
     assert preparation.inspect(560643).status == 'passed'

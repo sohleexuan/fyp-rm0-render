@@ -19,6 +19,7 @@ from uuid import uuid4
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
+from archive_flow_support import ARCHIVE_REPLAY_UTC, set_replay_clock
 from fyp_replay_api.admin_auth import Identity, require_admin
 from fyp_replay_api.current_season import CurrentSeasonResults
 from fyp_replay_api.development_history import HistoryService, router as history_router
@@ -35,7 +36,7 @@ MATCH_ID = 560643
 
 
 def now():
-    return datetime.now(timezone.utc)
+    return ARCHIVE_REPLAY_UTC
 
 
 def captured(raw, source, year):
@@ -129,13 +130,14 @@ def read_in_new_process(database, record_id):
 
 
 def test_normal_preview_save_retains_sources_across_real_service_restarts(pg_database, tmp_path):
+    set_replay_clock(pg_database, now())
     payload = json.loads((ROOT / 'development/.runtime/fr3-current-season/season-2502.json').read_bytes())['payload']
     raw = json.dumps(payload, indent=2, ensure_ascii=False).encode() + b'\n'
     aliases = load_aliases()
     csv_raw = csv_bytes(payload, aliases)
-    archive = PostgresSourceArchive(pg_database)
+    archive = PostgresSourceArchive(pg_database, now)
     provider = OfflineProvider(raw)
-    archived = ArchivedSeasonClient(provider, archive, csv_capture=lambda year: captured(csv_raw, 'football-data.co.uk', year))
+    archived = ArchivedSeasonClient(provider, archive, now, csv_capture=lambda year: captured(csv_raw, 'football-data.co.uk', year))
     item = next(item for item in project(payload, aliases)[0] if item.provider_match_id == MATCH_ID)
     anchor = UpcomingFixture(**item.model_dump(), condition_checks=check_match_conditions(item, now()))
     results = CurrentSeasonResults(archived, tmp_path / 'cache', now, aliases=aliases, refresh_on_read=False)
@@ -201,7 +203,8 @@ def test_normal_preview_save_retains_sources_across_real_service_restarts(pg_dat
     assert runner.calls == provider.request_count == 1
     proof_directory = ROOT.parents[2].parent / 'fyp/reports/deployment-source-archive-20261114'
     proof_directory.mkdir(parents=True, exist_ok=True)
-    proof = dict(status='passed', checked_at_utc=now().isoformat(),
+    proof = dict(status='passed', checked_at_utc=datetime.now(timezone.utc).isoformat(),
+        simulated_service_clock_utc=now().isoformat(),
         evidence_kind='retained_source_replay_and_synthetic_numerical_runner',
         record_id=record['record_id'], execution_id=execution,
         content_sha256=original_hash, source_archive_sha256=binding['content_sha256'],

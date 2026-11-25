@@ -5,7 +5,7 @@ binding that must remain unused by schedule routes. Authentication, capture
 validation, snapshot persistence and hosted composition use repository code.
 """
 from copy import deepcopy
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timedelta
 import json
 import os
 from pathlib import Path
@@ -21,7 +21,7 @@ from fastapi.testclient import TestClient
 import cloud_app
 from cloud_schedule import PostgresScheduleSnapshots
 from conftest import LocalDatabase
-from archive_flow_support import RetainedProvider, csv_from_payload, response_capture
+from archive_flow_support import ARCHIVE_REPLAY_UTC, RetainedProvider, csv_from_payload, response_capture, set_replay_clock
 from fyp_replay_api import source_archive, upcoming
 from fyp_replay_api.admin_auth import COOKIE_NAME, hash_password
 from fyp_replay_api.development_history_db import PreviewStore
@@ -34,20 +34,28 @@ HEADERS = {'Origin': ORIGIN, 'X-FYP-Admin': '1'}
 
 
 class Clock:
-    def __init__(self):
-        self.offset = timedelta(0)
+    def __init__(self, database, instant):
+        self.database = database
+        self.instant = instant
         self.tick = 0.0
+        set_replay_clock(database, instant)
 
     def now(self):
-        return datetime.now(timezone.utc) + self.offset
+        return self.instant
 
     def monotonic(self):
         return self.tick
 
+    def advance(self, duration):
+        assert duration >= timedelta(0)
+        self.tick += duration.total_seconds()
+        self.instant += duration
+        set_replay_clock(self.database, self.instant)
+
 
 class OfflineProvider(RetainedProvider):
-    def __init__(self, payload, *, allowed):
-        super().__init__(payload)
+    def __init__(self, payload, *, allowed, clock):
+        super().__init__(payload, clock=clock)
         self.allowed = allowed
         self.csv_calls = 0
 
@@ -59,19 +67,22 @@ class OfflineProvider(RetainedProvider):
 
 
 def build_app(database, state_directory, mode, match_id, strict):
-    clock = Clock()
+    # The restored process opens the same database after the failed refresh,
+    # while the accepted fixture is still in the upcoming window.
+    start = ARCHIVE_REPLAY_UTC if mode == 'refresh' else ARCHIVE_REPLAY_UTC + timedelta(minutes=2)
+    clock = Clock(database, start)
     packaged = json.loads((ROOT / 'development/.runtime/fr3-current-season/season-2502.json').read_bytes())
     payload = deepcopy(packaged['payload'])
     selected = next(match for match in payload['matches'] if match['id'] == match_id)
     selected['utcDate'] = REFRESHED_KICKOFF
-    provider = OfflineProvider(payload, allowed=mode == 'refresh')
+    provider = OfflineProvider(payload, allowed=mode == 'refresh', clock=clock.now)
     aliases = upcoming.load_aliases()
     archived_client = source_archive.ArchivedSeasonClient
 
     def fetch_csv(year):
         provider.csv_calls += 1
         assert provider.allowed, 'Restart GET must not acquire an upstream CSV'
-        return response_capture('football-data.co.uk', csv_from_payload(provider.payload, aliases), year)
+        return response_capture('football-data.co.uk', csv_from_payload(provider.payload, aliases), year, clock=clock.now)
 
     class OfflineArchivedClient(archived_client):
         def __init__(self, client, archive, clock, **options):
@@ -154,9 +165,7 @@ def main():
             assert len(accepted['entry']['source_captures']) == 2
             assert store.latest(2502, now=clock.now(), aliases=app.state.upcoming_service.aliases) == accepted['entry']
             output['accepted'] = accepted
-            # Advance only the refresh-coalescing monotonic clock. Acquisition
-            # timestamps keep their real relationship to PostgreSQL's clock.
-            clock.tick += 61
+            clock.advance(timedelta(seconds=61))
             finished = next(match for match in provider.payload['matches'] if match['status'] == 'FINISHED')
             finished['score']['fullTime']['home'] += 1
             home, away = (finished['score']['fullTime'][side] for side in ('home', 'away'))
@@ -173,11 +182,11 @@ def main():
         else:
             assert provider.request_count == 0
             assert initial['kickoff'] == REFRESHED_KICKOFF
-            clock.offset = timedelta(minutes=6)
+            clock.advance(timedelta(minutes=6))
             stale = capture_state(app, client, provider, match_id)
             assert stale['upcoming']['state'] == 'stale'
             assert stale['upcoming']['retrieved_at_utc'] == initial['upcoming']['retrieved_at_utc']
-            assert datetime.fromisoformat(stale['upcoming']['checked_at_utc']) >= (
+            assert datetime.fromisoformat(stale['upcoming']['checked_at_utc']) == (
                 datetime.fromisoformat(initial['upcoming']['checked_at_utc']) + timedelta(minutes=6))
             assert stale['entry'] == initial['entry'] and provider.request_count == 0
             assert provider.csv_calls == 0

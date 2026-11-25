@@ -1,5 +1,5 @@
 """Check strict admission before local retained-model execution."""
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 import json
 import os
 from pathlib import Path
@@ -17,8 +17,8 @@ from fyp_replay_api.upcoming import UpcomingFixture
 ROOT = Path(__file__).resolve().parents[1]
 
 
-def now():
-    return datetime.now(timezone.utc)
+def preparation_clock():
+    return datetime(2026, 11, 18, 13, 54, 26, 243689, tzinfo=timezone.utc)
 
 
 @pytest.fixture
@@ -62,7 +62,7 @@ def test_original_cutoff_is_rejected_before_resolving_any_model(archived_case):
 
 def test_new_snapshot_cannot_execute_with_the_original_cutoff_clock(archived_case):
     fixture, source, old_cutoff = archived_case
-    evidence = StrictHistoryReader(now, source).read(fixture)
+    evidence = StrictHistoryReader(preparation_clock, source).read(fixture)
     assert evidence.declaration is not None
     control_loader = Mock(side_effect=AssertionError('Model control must not be opened'))
 
@@ -75,7 +75,7 @@ def test_new_snapshot_cannot_execute_with_the_original_cutoff_clock(archived_cas
 
 def test_kickoff_blocks_model_loading_even_for_previously_valid_evidence(archived_case):
     fixture, source, _ = archived_case
-    evidence = StrictHistoryReader(now, source).read(fixture)
+    evidence = StrictHistoryReader(preparation_clock, source).read(fixture)
     assert evidence.declaration is not None
     control_loader = Mock(side_effect=AssertionError('Model control must not be opened'))
 
@@ -83,6 +83,7 @@ def test_kickoff_blocks_model_loading_even_for_previously_valid_evidence(archive
                                control_loader=control_loader)
 
     assert_no_model_execution(result, control_loader)
+    assert result['match_conditions']['kickoff']['reason_code'] == 'KICKOFF_NOT_FUTURE'
 
 
 @pytest.mark.skipif(os.environ.get('FYP_TEST_REAL_MODEL_RUNTIME') != '1',
@@ -92,12 +93,13 @@ def test_exact_validated_snapshot_runs_all_three_controlled_models(archived_case
     from epl_prediction.prospective_startup import RETAINED_PINS
 
     fixture, source, _ = archived_case
-    evidence = StrictHistoryReader(now, source).read(fixture)
+    evidence = StrictHistoryReader(preparation_clock, source).read(fixture)
     assert evidence.declaration is not None
     before = content_sha256(evidence.declaration.snapshot)
     control_loader = Mock(side_effect=lambda: build_retained_control(ROOT / 'development'))
 
-    result = run_strict_models(fixture, evidence, clock=now, control_loader=control_loader)
+    immediately_before_kickoff = fixture.kickoff_at_utc - timedelta(microseconds=1)
+    result = run_strict_models(fixture, evidence, clock=lambda: immediately_before_kickoff, control_loader=control_loader)
 
     assert result['status'] == 'computed'
     assert result['snapshot_checks_passed'] is True

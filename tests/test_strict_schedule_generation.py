@@ -5,6 +5,7 @@ import json
 import os
 from pathlib import Path
 import secrets
+import subprocess
 import time
 
 from fastapi.testclient import TestClient
@@ -21,6 +22,7 @@ from schedule_restart_process import Clock, HEADERS, ORIGIN
 
 
 MATCH_ID = 560642
+KICKOFF = datetime(2026, 11, 21, 15, tzinfo=timezone.utc)
 MATCH_URL = f'/api/v1/upcoming-fixtures/{MATCH_ID}'
 REFRESH_URL = f'/api/v1/admin/upcoming-fixtures/{MATCH_ID}/refresh'
 PREVIEW_URL = f'{MATCH_URL}/development-preview'
@@ -33,20 +35,18 @@ pytestmark = pytest.mark.skipif(CONFIGURATION is None,
 @pytest.fixture
 def collected_schedule(monkeypatch, pg_database, tmp_path):
     binding = load_strict_source(CONFIGURATION).selections[MATCH_ID]
-    kickoff = datetime(2026, 11, 21, 15, tzinfo=timezone.utc)
-    if not binding.cutoff_utc <= datetime.now(timezone.utc) < kickoff:
-        pytest.skip('The retained fixture is outside its actual pre-kickoff acceptance window')
+    clock = Clock(pg_database, KICKOFF - timedelta(minutes=6, seconds=1))
+    assert binding.cutoff_utc <= clock.now() < KICKOFF
     _, schedule_raw = read_capture(binding.source.cycle, 'season_fixtures')
     _, csv_raw = read_capture(binding.source.cycle, 'season_results_csv')
-    provider = RetainedProvider(json.loads(schedule_raw))
+    provider = RetainedProvider(json.loads(schedule_raw), clock=clock.now)
     fetch_retained = provider.fetch_season_capture
     csv_calls = []
     archived_client = source_archive.ArchivedSeasonClient
-    clock = Clock()
 
     def fetch_csv(year):
         csv_calls.append(year)
-        return response_capture('football-data.co.uk', csv_raw, year)
+        return response_capture('football-data.co.uk', csv_raw, year, clock=clock.now)
 
     class LocalArchivedClient(archived_client):
         def __init__(self, client, archive, clock, **options):
@@ -56,7 +56,7 @@ def collected_schedule(monkeypatch, pg_database, tmp_path):
         if provider.request_count:
             return fetch_retained(year)
         provider.request_count += 1
-        return response_capture('football-data.org', schedule_raw, year)
+        return response_capture('football-data.org', schedule_raw, year, clock=clock.now)
 
     monkeypatch.setattr(provider, 'fetch_season_capture', fetch_season)
     monkeypatch.setattr(source_archive, 'ArchivedSeasonClient', LocalArchivedClient)
@@ -122,7 +122,7 @@ def test_accepted_schedule_change_blocks_before_worker(collected_schedule, statu
     assert provider.request_count == len(csv_calls) == 1
     selected = next(match for match in provider.payload['matches'] if match['id'] == MATCH_ID)
     selected.update(status=status, utcDate=date)
-    clock.tick += 61
+    clock.advance(timedelta(seconds=61))
     refresh(client)
     listing = get(client, '/api/v1/upcoming-fixtures')
     observed = next(item for item in listing['items'] if item['provider_match_id'] == MATCH_ID)
@@ -141,18 +141,34 @@ def test_accepted_schedule_change_blocks_before_worker(collected_schedule, statu
 
 @pytest.mark.skipif(os.environ.get('FYP_TEST_REAL_MODEL_RUNTIME') != '1',
                     reason='Set FYP_TEST_REAL_MODEL_RUNTIME=1 to execute the retained numerical runtime')
-def test_matching_schedule_saves_one_real_forecast(collected_schedule, tmp_path):
+def test_matching_schedule_saves_one_real_forecast(collected_schedule, tmp_path, monkeypatch):
     client, preview, provider, csv_calls, clock = collected_schedule
+    # Only the child UTC source is replaced. The hosted runner still starts a
+    # process and checks the original numerical worker's output and bindings.
+    launch = subprocess.Popen
+
+    def launch_at_replay_time(command, **options):
+        if command[1:4] == ['-B', '-m', 'fyp_replay_api.preview_worker']:
+            wrapper = Path(__file__).with_name('fixed_clock_preview_worker.py')
+            command = [command[0], '-B', str(wrapper), clock.now().isoformat(), command[4]]
+        return launch(command, **options)
+
+    monkeypatch.setattr(subprocess, 'Popen', launch_at_replay_time)
     refresh(client)
     initial = get(client, '/api/v1/upcoming-fixtures')
-    clock.offset = timedelta(minutes=6)
+    clock.advance(timedelta(minutes=6))
+    assert clock.now() == KICKOFF - timedelta(seconds=1)
     observed = get(client, '/api/v1/upcoming-fixtures')
     assert observed['retrieved_at_utc'] == initial['retrieved_at_utc']
     assert observed['checked_at_utc'] > initial['checked_at_utc']
     assert observed['state'] == 'stale'
-    preparation = assert_initial_preparation(client)
+    assert_initial_preparation(client)
     assert preview.runner.records == []
-    clock.offset = timedelta(0)
+    refresh(client)
+    refreshed = get(client, '/api/v1/upcoming-fixtures')
+    assert refreshed['state'] == 'available'
+    assert datetime.fromisoformat(refreshed['retrieved_at_utc']) == clock.now()
+    preparation = assert_initial_preparation(client)
     assert get(client, '/api/v1/development-previews')['total'] == 0
     assert client.post(f'{MATCH_URL}/inference').status_code == 503
     response = client.post(PREVIEW_URL, headers=HEADERS, json={})
@@ -169,6 +185,8 @@ def test_matching_schedule_saves_one_real_forecast(collected_schedule, tmp_path)
     receipt = result['save_receipt']
     record = get(client, f"/api/v1/development-previews/{receipt['record_id']}")
     document = record['document']
+    assert datetime.fromisoformat(record['saved_at_utc']) == clock.now()
+    assert datetime.fromisoformat(document['preview']['completed_at_utc']) == clock.now()
     assert document['evidence_kind'] == 'local_strict_prediction'
     assert document['input']['feature_snapshot_sha256'] == SNAPSHOT_SHA
     assert document['preview']['tasks'] == result['tasks']
@@ -181,8 +199,24 @@ def test_matching_schedule_saves_one_real_forecast(collected_schedule, tmp_path)
     assert repeated.status_code == 200 and repeated.json()['save_receipt'] == receipt, repeated.text
     assert get(client, '/api/v1/development-previews')['total'] == 1
     assert len(preview.runner.records) == 1
-    assert provider.request_count == len(csv_calls) == 1
+    assert provider.request_count == len(csv_calls) == 2
     (tmp_path / 'forecast-receipt.json').write_text(json.dumps({
         'preparation': preparation, 'result': result, 'history': record,
         'worker_attempts': len(preview.runner.records), 'schedule_transport_replays': provider.request_count + len(csv_calls),
     }, indent=2) + '\n', encoding='utf-8')
+
+
+def test_kickoff_blocks_generation_before_worker(collected_schedule):
+    client, preview, provider, csv_calls, clock = collected_schedule
+    clock.advance(KICKOFF - timedelta(seconds=1) - clock.now())
+    refresh(client)
+    assert_initial_preparation(client)
+    clock.advance(timedelta(seconds=1))
+    response = client.post(PREVIEW_URL, headers=HEADERS, json={})
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert body['state'] == 'blocked' and body['reason_code'] == 'FIXTURE_NOT_UPCOMING', body
+    assert datetime.fromisoformat(body['checked_at_utc']) == KICKOFF
+    assert preview.runs == 0 and preview.runner.records == []
+    assert get(client, '/api/v1/development-previews')['total'] == 0
+    assert provider.request_count == len(csv_calls) == 1

@@ -6,6 +6,7 @@ from pathlib import Path
 from .current_season import season_identity
 from .development_history_db import HistoryError,ROOT
 from .provider_input import digest
+from .result_linking_db import REAL_RESULT_DOMAIN,result_evidence_kind
 from .upcoming import ENDPOINT,ProviderFailure,identifier,timestamp,utc_now
 
 VERSION='retained-final-result-v1'
@@ -37,8 +38,8 @@ class CachedFinalResults:
         self.directory,self.synthetic,self.clock=Path(directory),synthetic,clock
 
     def read(self,fixture,evidence_kind):
-        required='synthetic_test' if self.synthetic else 'selected_model_execution'
-        if evidence_kind!=required:raise ResultRejected('RESULT_SOURCE_DOMAIN_MISMATCH')
+        required='synthetic_test' if self.synthetic else REAL_RESULT_DOMAIN
+        if result_evidence_kind(evidence_kind)!=required:raise ResultRejected('RESULT_SOURCE_DOMAIN_MISMATCH')
         try:
             path=self.directory/f'season-{identifier(fixture["season_id"])}.json'
             with path.open('rb') as stream:raw=stream.read(2_500_001)
@@ -49,7 +50,8 @@ class CachedFinalResults:
         return self.verify(entry,fixture,evidence_kind)
 
     def verify(self,entry,fixture,evidence_kind):
-        if evidence_kind!=('synthetic_test' if self.synthetic else 'selected_model_execution'):
+        evidence_kind=result_evidence_kind(evidence_kind)
+        if evidence_kind!=('synthetic_test' if self.synthetic else REAL_RESULT_DOMAIN):
             raise ResultRejected('RESULT_SOURCE_DOMAIN_MISMATCH')
         try:
             expected=fixture_identity(fixture);payload=entry['payload'];record=entry['record']

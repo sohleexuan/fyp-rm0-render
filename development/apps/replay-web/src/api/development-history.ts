@@ -66,10 +66,11 @@ function utcMicros(value:unknown):bigint|null{
 }
 function resultStatus(value:unknown,f:UpcomingFixture,kind:unknown,times:{generated:unknown;saved:unknown;cutoff?:unknown}){
   const s=object(value);const labels={awaiting_verified_result:'Awaiting verified result',verified_result_linked:'Verified result linked',result_conflict:'Result conflict — review required'};
+  const resultKind=kind==='local_strict_prediction'?'selected_model_execution':kind;
   ensure(Object.hasOwn(labels,s.state as string)&&s.label===labels[s.state as keyof typeof labels]&&typeof s.eligible_for_completed_evaluation==='boolean');
   if(s.result!==null){
     const r=object(s.result),identity=object(r.identity),source=object(r.source);
-    ensure(typeof r.result_id==='string'&&UUID.test(r.result_id)&&r.verification_version==='retained-final-result-v1'&&r.evidence_kind===kind
+    ensure(typeof r.result_id==='string'&&UUID.test(r.result_id)&&r.verification_version==='retained-final-result-v1'&&r.evidence_kind===resultKind
       &&identity.provider_match_id===f.provider_match_id&&identity.season_id===f.season_id&&identity.home_team_id===f.home_team.provider_id&&identity.away_team_id===f.away_team.provider_id);
     ensure(Number.isInteger(r.home_goals)&&Number.isInteger(r.away_goals)&&(r.home_goals as number)>=0&&(r.home_goals as number)<=100&&(r.away_goals as number)>=0&&(r.away_goals as number)<=100);
     const home=r.home_goals as number,away=r.away_goals as number;
@@ -98,7 +99,8 @@ function resultStatus(value:unknown,f:UpcomingFixture,kind:unknown,times:{genera
   ensure(kickoff===utcMicros(source?.kickoff_at_utc??null));
   const reasons:string[]=[];
   if(s.state!=='verified_result_linked')reasons.push(s.state==='result_conflict'?'RESULT_CONFLICT':'VERIFIED_RESULT_REQUIRED');
-  if(kind!=='selected_model_execution')reasons.push('REAL_EXECUTION_REQUIRED');
+  ensure(Array.isArray(e.reason_codes));
+  if(resultKind!=='selected_model_execution'||e.reason_codes.includes('REAL_EXECUTION_REQUIRED'))reasons.push('REAL_EXECUTION_REQUIRED');
   const blocked=reasons.length>0;
   if(cutoff===null||generated===null||saved===null)reasons.push('PREDICTION_TIME_UNKNOWN');
   if(kickoff===null)reasons.push('SOURCE_KICKOFF_UNKNOWN');
