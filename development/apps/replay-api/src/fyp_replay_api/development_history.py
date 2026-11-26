@@ -176,7 +176,27 @@ def listing(request:Request,page:int=Query(1,ge=1,le=100000),page_size:int=Query
 @router.get('/api/v1/development-previews/{record_id}')
 def detail(request:Request,record_id:UUID):
     if request.query_params:return JSONResponse({'error':'INVALID_HISTORY_QUERY'},status_code=400)
-    return respond(lambda:request.app.state.development_history.detail(str(record_id)))
+    def read():
+        rid = str(record_id)
+        record = request.app.state.development_history.detail(rid)
+        service = getattr(request.app.state, 'public_predictions', None)
+        admissions = getattr(service, 'admission_store', None)
+        if admissions is not None and record['document']['evidence_kind'] == LOCAL_STRICT_RECORD:
+            record = dict(record, general_viewing=admissions.general_view_admissions(rid).get(rid) == record['content_sha256'])
+        return record
+    return respond(read)
+
+
+@router.post('/api/v1/development-previews/{record_id}/general-viewing')
+async def allow_general_view(request: Request, record_id: UUID):
+    from .development_preview import empty_body
+    from .public_predictions import respond as public_response
+    await empty_body(request)
+    service = getattr(request.app.state, 'public_predictions', None)
+    if service is None:
+        return JSONResponse({'error':'GENERAL_VIEW_ADMISSION_DISABLED'}, status_code=503)
+    return await run_in_threadpool(public_response, lambda: service.allow_general_view(
+        str(record_id), request.app.state.development_history))
 
 
 @router.post('/api/v1/development-previews/{record_id}/verified-result')

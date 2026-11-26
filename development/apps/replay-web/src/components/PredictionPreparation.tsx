@@ -17,32 +17,38 @@ export function PredictionPreparation({fixture,onInspect}: {fixture: UpcomingFix
   const [data, setData] = useState<PreparationResponse | null>(null);
   const [loading, setLoading] = useState(false);
   const [failed, setFailed] = useState(false);
+  const [prepareError, setPrepareError] = useState('');
   const pending = useRef<{controller:AbortController;protected:boolean;sessionInvalidated:boolean} | null>(null);
   // Loading alone does not establish protected content: this route also serves
   // public summaries. Rechecks of known protected input retain session checks.
-  useProtectedPreviewSession(data?.prepared_input!=null||Boolean(loading&&pending.current?.protected),()=>{
+  useProtectedPreviewSession(data?.prepared_input!=null||data?.can_prepare_strict_inputs===true||Boolean(loading&&pending.current?.protected),()=>{
     const request=pending.current;if(!request)return;
     request.sessionInvalidated=true;
     if(request.protected){request.controller.abort();setData(null);setLoading(false);setFailed(true);}
   });
   useEffect(() => () => { pending.current?.controller.abort(); }, []);
-  async function inspect() {
-    onInspect?.();
+  async function inspect(prepare = false) {
+    if (!prepare) onInspect?.();
     pending.current?.controller.abort();
     const controller = new AbortController();
-    const request={controller,protected:data?.prepared_input!=null,sessionInvalidated:false};pending.current=request;
-    setData(null); setFailed(false); setLoading(true);
+    const request={controller,protected:prepare||data?.prepared_input!=null||data?.can_prepare_strict_inputs===true,sessionInvalidated:false};pending.current=request;
+    setData(null); setFailed(false); setPrepareError(''); setLoading(true);
     try {
-      const result = await getPreparation(fixture, controller.signal);
+      const result = await getPreparation(fixture, controller.signal, prepare);
       if (!controller.signal.aborted) {
         // A logout/expiry during an initially public/unknown request must not
         // permit a late administrator vector, even if transport ignores abort.
-        if(request.sessionInvalidated&&result.prepared_input!=null)throw new Error('PREPARATION_SESSION_INVALIDATED');
-        request.protected=result.prepared_input!=null;
+        request.protected=result.prepared_input!=null||result.can_prepare_strict_inputs===true;
+        if(request.sessionInvalidated&&request.protected)throw new Error('PREPARATION_SESSION_INVALIDATED');
+        if (prepare) onInspect?.();
         setData(result);
       }
-    } catch {
-      if (!controller.signal.aborted) setFailed(true);
+    } catch (error) {
+      if (!controller.signal.aborted) {
+        setFailed(true);
+        if (prepare && error instanceof Error && error.message.startsWith('Strict input preparation stopped'))
+          setPrepareError(error.message);
+      }
     } finally {
       if (!controller.signal.aborted) setLoading(false);
     }
@@ -51,14 +57,16 @@ export function PredictionPreparation({fixture,onInspect}: {fixture: UpcomingFix
     <h3 id="prediction-preparation-heading">Prediction preparation</h3>
     <p className="small">Check the selected match against server evidence. Snapshot checks and prediction availability are separate.</p>
     <button className="text-button" type="button" disabled={loading} onClick={() => { void inspect(); }}>Check prediction preparation</button>
+    {data?.can_prepare_strict_inputs && <button type="button" disabled={loading} onClick={() => { void inspect(true); }}>Prepare strict forecast inputs</button>}
     {loading ? <p role="status">Checking preparation with the server…</p>
-      : failed ? <p role="alert">Preparation could not be reached or verified. No result is available. Retry the check, or refresh fixtures if the match has changed.</p>
+      : failed ? <p role="alert">{prepareError || 'Preparation could not be reached or verified. No result is available. Retry the check, or refresh fixtures if the match has changed.'}</p>
       : data ? <>
         <p role="status"><strong>{{passed: 'Preparation passed', blocked: 'Preparation blocked', incomplete: 'Preparation incomplete'}[data.status]}</strong></p>
         <p className="small">Checked by server: <time dateTime={data.checked_at_utc}>{utcLabel(data.checked_at_utc)}</time>. Results apply at this check time.</p>
         <p>{data.snapshot_checks_passed ? 'Snapshot contract and association checks passed.' : 'Snapshot contract and association checks have not all passed.'}</p>
         {data.strict_snapshot && <dl className="fixture-details" aria-label="Strict snapshot inputs">
           <div><dt>Information cutoff</dt><dd>{utcLabel(data.strict_snapshot.information_cutoff_utc)}</dd></div>
+          {data.strict_snapshot.history_match_count != null && <div><dt>Historical matches selected</dt><dd>{data.strict_snapshot.history_match_count}</dd></div>}
           {data.strict_snapshot.home_form_ppg_5 != null && <div><dt>Home points per game (last five)</dt><dd>{data.strict_snapshot.home_form_ppg_5.toFixed(1)}</dd></div>}
           {data.strict_snapshot.away_form_ppg_5 != null && <div><dt>Away points per game (last five)</dt><dd>{data.strict_snapshot.away_form_ppg_5.toFixed(1)}</dd></div>}
         </dl>}

@@ -22,6 +22,7 @@ function responseCase(name: string, directory = responseDirectory): PreparationR
 
 function transport(body: PreparationResponse) {
   const checked = new Date(body.checked_at_utc);
+  vi.spyOn(Date, 'now').mockReturnValue(checked.getTime());
   const end = new Date(checked.getTime() + 14 * 86_400_000);
   const upcoming = {
     schema_version: 'upcoming-fixtures-v1', source: 'football-data.org', state: 'available', issue: null,

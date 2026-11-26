@@ -12,6 +12,7 @@ from fyp_replay_api.controlled_models import digest, pin_result_association
 from fyp_replay_api.development_history import build_document
 from fyp_replay_api.development_history_db import HistoryError, PreviewStore
 from fyp_replay_api.execution_processing import public_task
+from fyp_replay_api.public_predictions import PublicPredictionService, PublicReadError
 from fyp_replay_api.retained_model_control import build_retained_control
 from fyp_replay_api.saved_shap_binding import TASKS, Unavailable, record_binding
 
@@ -85,6 +86,31 @@ def test_local_strict_storage_reuses_execution_id_and_reopens_identical_record(p
     with pytest.raises(HistoryError) as error:
         reopened.save(contradictory, lambda: None)
     assert error.value.code == 'HISTORY_STRICT_RECORD_INVALID'
+
+
+def test_guest_only_sees_explicitly_admitted_strict_record_after_restart(pg_database, document):
+    from fyp_replay_api.development_history import HistoryService
+
+    store = PreviewStore(pg_database)
+    history = HistoryService(True, store)
+    record_id = store.save(document, lambda: None)['record_id']
+    service = PublicPredictionService(admission_store=store)
+    assert service.listing(history)['items'] == []
+    with pytest.raises(PublicReadError, match='PUBLIC_RECORD_NOT_FOUND'):
+        service.detail(record_id, history)
+    admission = service.allow_general_view(record_id, history)
+    assert service.allow_general_view(record_id, history) == admission
+    reopened = PreviewStore(pg_database)
+    guest = PublicPredictionService(admission_store=reopened)
+    reader = HistoryService(False, reopened, read_enabled=True)
+    summary, = guest.listing(reader)['items']
+    detail = guest.detail(record_id, reader)
+    assert detail['snapshot_checks_passed'] is True
+    assert summary['content_sha256'] == detail['content_sha256'] == digest(document)
+    expected = document['preview']['tasks']['wdl']['output']
+    assert detail['tasks']['wdl']['output'] == {key: expected[key] for key in ('labels', 'probabilities')}
+    assert detail['record_id'] == record_id
+    assert 'document' not in detail
 
 
 @pytest.mark.parametrize('path,changed', [

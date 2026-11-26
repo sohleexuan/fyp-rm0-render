@@ -207,11 +207,12 @@ const FIELD_REASONS: Record<keyof typeof CHECK_LABELS, readonly string[]> = {
     'MODEL_ARTIFACT_DIGEST_MISMATCH', 'MODEL_VERSION_UNVERIFIED'],
 };
 export interface PreparationResponse {
+  can_prepare_strict_inputs?: boolean;
   schema_version: 'prediction-preparation-v1'; provider_match_id: number; checked_at_utc: string;
   status: 'passed' | 'blocked' | 'incomplete'; fixture: UpcomingFixture | null; match_conditions: MatchConditionChecks | null;
   evidence_mode: 'synthetic_test' | 'prospective_unverified' | null; snapshot_checks_passed: boolean;
   strict_snapshot?: {information_cutoff_utc: string; feature_snapshot_sha256: string;
-    home_form_ppg_5?: number | null; away_form_ppg_5?: number | null} | null;
+    history_match_count?: number; home_form_ppg_5?: number | null; away_form_ppg_5?: number | null} | null;
   checks: Record<keyof typeof CHECK_LABELS, PreparationCheck> & Partial<Record<keyof typeof LOCAL_CHECK_LABELS, PreparationCheck>>; predictions_available: false;
   model_tasks?: Partial<Record<keyof typeof MODEL_TASK_LABELS, PreparationCheck>>;
   freshness_items?: Partial<Record<keyof typeof FRESHNESS_LABELS, FreshnessItem>>;
@@ -385,6 +386,10 @@ export function parsePreparation(value: unknown, selected: UpcomingFixture): Pre
     }
   }
   const conditions = data.match_conditions as MatchConditionChecks | null;
+  if (data.can_prepare_strict_inputs !== undefined) {
+    ensure(typeof data.can_prepare_strict_inputs === 'boolean' && (!data.can_prepare_strict_inputs ||
+      (conditions?.all_passed && object(checks.snapshot).reason_code === 'STRICT_HISTORY_EVIDENCE_MISSING')));
+  }
   const blocked = Object.values(checks).some(c => object(c).status === 'blocked') || Boolean(conditions &&
     [conditions.kickoff, conditions.match_status, conditions.team_mapping].some(c => c.status === 'blocked'));
   const ready = data.snapshot_checks_passed === true && conditions?.all_passed &&
@@ -397,6 +402,9 @@ export function parsePreparation(value: unknown, selected: UpcomingFixture): Pre
     const identity = object(data.strict_snapshot);
     ensure(passed && typeof identity.feature_snapshot_sha256 === 'string' && /^[0-9a-f]{64}$/.test(identity.feature_snapshot_sha256));
     utc(identity.information_cutoff_utc);
+    if (identity.history_match_count !== undefined)
+      ensure(typeof identity.history_match_count === 'number' && Number.isSafeInteger(identity.history_match_count)
+        && identity.history_match_count >= 0);
     ensure(micros(identity.information_cutoff_utc) <= micros(data.checked_at_utc));
     for (const field of ['home_form_ppg_5', 'away_form_ppg_5'] as const) {
       const value = identity[field];
@@ -480,11 +488,17 @@ function validateFreshness(value: unknown, overall: Record<string, unknown>) {
     ?? reasons.find(r => PREPARATION_REASONS[r][0] === 'unknown') ?? 'FEATURE_FRESHNESS_PASSED';
   ensure(overall.reason_code === reason);
 }
-export async function getPreparation(selected: UpcomingFixture, signal: AbortSignal): Promise<PreparationResponse> {
+export async function getPreparation(selected: UpcomingFixture, signal: AbortSignal, prepare = false): Promise<PreparationResponse> {
   const base = import.meta.env.VITE_API_BASE_URL ?? '';
   const response = await fetch(`${base}/api/v1/upcoming-fixtures/${selected.provider_match_id}/preparation`,
-    {signal, cache: 'no-store', credentials:'same-origin',headers: {Accept: 'application/json'}});
+    {signal, cache: 'no-store', credentials:'same-origin',headers: {Accept: 'application/json'},
+      ...(prepare ? {method: 'POST', headers: {'Content-Type': 'application/json', 'X-FYP-Admin': '1'}, body: '{}'} : {})});
   if(response.status===401||response.status===403)notifySessionCleared();
-  if (!response.ok) throw new Error('The preparation service is unavailable.');
+  if (!response.ok) {
+    const error = prepare && response.status === 409 ? await response.json().catch(() => null) : null;
+    if (typeof error?.error === 'string' && /^[A-Z][A-Z0-9_]{0,79}$/.test(error.error))
+      throw new Error(`Strict input preparation stopped (${error.error}).`);
+    throw new Error('The preparation service is unavailable.');
+  }
   return parsePreparation(await response.json(), selected);
 }

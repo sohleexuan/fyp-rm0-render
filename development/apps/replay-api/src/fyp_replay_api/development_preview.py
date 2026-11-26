@@ -66,7 +66,7 @@ class ObservedSchedule:
 
 class PreviewService:
     def __init__(self, schedule, reader, *, enabled=False, runner=None, monotonic=time.monotonic,
-                 max_runs=2, model_control=None, strict_preflight=None):
+                 max_runs=2, model_control=None, strict_preflight=None, per_fixture_limit=False):
         self.schedule, self.reader, self.clock = schedule, reader, schedule.clock
         self.enabled, self.runner, self.monotonic = enabled, runner, monotonic
         self.model_control = model_control
@@ -78,9 +78,10 @@ class PreviewService:
         self.identities = {f.provider_match_id:fixture_identity(f) for f in schedule.cached_fixtures().items}
         self._lock, self._pool = RLock(), ThreadPoolExecutor(max_workers=1, thread_name_prefix='development-preview')
         self.generation, self.runs, self.max_runs = 0, 0, max_runs
+        self.fixture_runs = {} if per_fixture_limit else None
         self.refreshing, self.last_attempt, self.last_refresh = False, None, None
         self.running_refresh = None
-        # Bounded by max_runs; completed jobs survive selecting another match.
+        # Completed jobs survive selecting another match.
         self.jobs, self.executions, self.active = {}, {}, None
         # A preparation belongs to one existing run position, never to a user or
         # HTTP retry. Failed/expired preparations cannot silently become cold runs.
@@ -89,6 +90,10 @@ class PreviewService:
     def close(self):
         if hasattr(self.runner, 'close'): self.runner.close()
         self._pool.shutdown(wait=True, cancel_futures=True)
+
+    def run_limit_reached(self, match_id):
+        counts = getattr(self, 'fixture_runs', None)
+        return (counts.get(match_id, 0) if counts is not None else self.runs) >= self.max_runs
 
     def base(self, match_id, state, reason=None):
         return dict(schema_version='development-preview-v1', mode='development_preview',
@@ -178,6 +183,8 @@ class PreviewService:
             model_changed = pin is not None and (job is None or held_base != pin['pin_sha256'])
             if job is None or job['revision'] != revision or model_changed:
                 if self.active is not None: return self.base(match_id, 'blocked', 'PREVIEW_BUSY')
+                if getattr(self, 'fixture_runs', None) is not None and self.run_limit_reached(match_id):
+                    return self.base(match_id, 'blocked', 'DEVELOPMENT_RUN_LIMIT')
                 fixture=next(f for f in self.schedule.cached_fixtures().items if f.provider_match_id==match_id)
                 return {**self.base(match_id, 'idle'), 'input_revision':revision, 'fixture':fixture.model_dump(mode='json')}
             body = {**self.base(match_id, job['state'], job.get('reason')), 'input_revision':revision, 'fixture':job['fixture'], 'execution_id':job['execution_id']}
@@ -200,7 +207,7 @@ class PreviewService:
             if slot in self._preparations: return self.base(match_id,'blocked','PREVIEW_PREPARE_USED')
             status=self.status(match_id)
             if status['state']!='idle': return status
-            if self.runs>=self.max_runs:return self.base(match_id,'blocked','DEVELOPMENT_RUN_LIMIT')
+            if self.run_limit_reached(match_id):return self.base(match_id,'blocked','DEVELOPMENT_RUN_LIMIT')
             if self.history_service is None or self.history_service.store is None:return self.base(match_id,'blocked','HISTORY_NOT_CONFIGURED')
             if self.active is not None or self._preparing is not None:return self.base(match_id,'blocked','PREVIEW_BUSY')
             if self.runner is None or not callable(getattr(self.runner,'prepare',None)) or not callable(getattr(self.runner,'execute_prepared',None)) or not callable(getattr(self.runner,'discard_prepared',None)):
@@ -257,7 +264,7 @@ class PreviewService:
                     and status['state'] in ('blocked','disabled')):
                     entry.update(state='failed',reason='PREVIEW_READY_UNAVAILABLE');discard=True
                 return status
-            if self.runs >= self.max_runs: return self.base(match_id, 'blocked', 'DEVELOPMENT_RUN_LIMIT')
+            if self.run_limit_reached(match_id): return self.base(match_id, 'blocked', 'DEVELOPMENT_RUN_LIMIT')
             if getattr(self,'_preparations',{}) and entry is None:
                 return self.base(match_id,'blocked','PREVIEW_READY_UNAVAILABLE')
             if self.history_service is None or self.history_service.store is None:
@@ -298,6 +305,8 @@ class PreviewService:
                     [self.generation, fixture_revision(fixture), evidence.declaration.feature_snapshot_sha256]):
                 return self.base(match_id, 'blocked', 'FIXTURE_IDENTITY_CHANGED')
             self.runs += 1
+            if getattr(self, 'fixture_runs', None) is not None:
+                self.fixture_runs[match_id] = self.fixture_runs.get(match_id, 0) + 1
             job = {'revision':revision, 'state':'running', 'generation':self.generation, 'fixture':fixture.model_dump(mode='json'),'execution_id':str(uuid4())}
             if self.strict_preflight is not None:
                 job['strict'] = True

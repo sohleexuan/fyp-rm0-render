@@ -90,7 +90,7 @@ def accepted_entries(path, fixture, cutoff, aliases):
     return selected, through >= cutoff
 
 
-def projections(payload, raw_csv, fixture, aliases):
+def projections(payload, raw_csv, fixture, aliases, cutoff=None):
     """Only fields used by the target or its prior-date history affect these projections."""
     matches = payload['matches']
     by_id = {m['id']: m for m in matches}
@@ -105,6 +105,11 @@ def projections(payload, raw_csv, fixture, aliases):
     prior = {mid: m for mid, m in by_id.items() if _utc(m['utcDate']).date() < before}
     inventory = {mid: (*identity(m), _utc(m['utcDate']).date().isoformat(), m['status'] == 'FINISHED')
                  for mid, m in prior.items()}
+    if cutoff is not None:
+        # Kickoff movement across the information cutoff changes history eligibility,
+        # even when both provider timestamps have the same UTC calendar date.
+        inventory = {mid: (*identity(m), _utc(m['utcDate']).isoformat(), m['status'],
+                           _utc(m['utcDate']) <= cutoff) for mid, m in prior.items()}
     scores, shots = {}, {}
     result = {'target_fixture': target_fields, 'history_inventory': inventory, 'scores': scores, 'shots': shots}
     if raw_csv is None:
@@ -146,7 +151,9 @@ def inspect_archive_freshness(source, fixture, snapshot, *, selected_inventory_a
     receipts, initial = source.scores._read_captures(scores.cutoff_utc, year)
     baseline_api = initial[INITIAL_API]
     aliases = load_aliases()
-    baseline = projections(baseline_api, initial[INITIAL_CSV], fixture, aliases)
+    release_schedules = getattr(source, 'release_schedules', None)
+    inventory_cutoff = cutoff if release_schedules is not None else None
+    baseline = projections(baseline_api, initial[INITIAL_CSV], fixture, aliases, inventory_cutoff)
     base_rows = {m['id']: m for m in baseline_api['matches']}
     ids = {score.provider_match_id: score.match_id for score in scores.matches}
     policy = review_policy(source.freshness_policy, fixture, snapshot, ids)
@@ -166,6 +173,16 @@ def inspect_archive_freshness(source, fixture, snapshot, *, selected_inventory_a
     reasons = dict.fromkeys(ITEM_GROUPS, 'FRESHNESS_ACCEPTED_REVISIONS_UNVERIFIED')
     try:
         entries, ledger_complete = accepted_entries(source.accepted_schedules, fixture, cutoff, aliases)
+        if release_schedules is not None:
+            archived, _ = accepted_entries(release_schedules, fixture, cutoff, aliases)
+            # The bundle is an immutable baseline. The application's writable schedule
+            # database records additional acceptances after that baseline is installed.
+            by_id = {r[2]['snapshot_id']: r for r in archived}
+            for entry in entries:
+                previous = by_id.get(entry[2]['snapshot_id'])
+                _require(previous is None or previous == entry, 'FRESHNESS_ACCEPTANCE_DUPLICATED')
+                by_id[entry[2]['snapshot_id']] = entry
+            entries = list(by_id.values())
     except (OSError, ValueError, KeyError, TypeError, ProviderFailure):
         entries, ledger_complete = [], False
         reasons.update(dict.fromkeys(baseline, 'FRESHNESS_SCHEDULE_EXPORT_INCOMPLETE'))
@@ -195,7 +212,7 @@ def inspect_archive_freshness(source, fixture, snapshot, *, selected_inventory_a
     for sequence, (order, accepted, row, captures) in enumerate(entries, start=1):
         payload = row['entry']['payload']
         csv_capture = captures.get(CSV_SOURCE)
-        values = projections(payload, csv_capture[1] if csv_capture else None, fixture, aliases)
+        values = projections(payload, csv_capture[1] if csv_capture else None, fixture, aliases, inventory_cutoff)
         current_rows = {m['id']: m for m in payload['matches']}
         changed_fields = {}
         for mid in base_rows.keys() & current_rows.keys():

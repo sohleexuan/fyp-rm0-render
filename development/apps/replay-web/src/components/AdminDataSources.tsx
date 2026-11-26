@@ -4,6 +4,7 @@ import { fetchDataSources, METADATA_LABELS, METADATA_STATES, TIME_LABELS } from 
 import type { DataSource } from '../api/admin-data-sources';
 import {AdminControlledRefresh} from './AdminControlledRefresh';
 import {AdminSourceAvailability} from './AdminSourceAvailability';
+import {AdminStrictCollections} from './AdminStrictCollections';
 
 const unknown = 'Unknown / not recorded（未知／未记录）';
 const historicalWarningLabels:Record<string,string> = {
@@ -51,6 +52,7 @@ export function AdminDataSources({onUnauthorized}: {onUnauthorized: () => void})
           {source.warnings.length > 0 && <ul aria-label={`${source.name} metadata warnings`}>{source.warnings.map(warning => <li key={warning}>{Object.hasOwn(historicalWarningLabels,warning)?historicalWarningLabels[warning]:warning}</li>)}</ul>}
         </article>)}
     <AdminSourceAvailability onUnauthorized={onUnauthorized}/>
+    <AdminStrictCollections onUnauthorized={onUnauthorized}/>
     <AdminControlledRefresh onUnauthorized={onUnauthorized}/>
   </section>;
 }

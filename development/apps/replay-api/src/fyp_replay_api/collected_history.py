@@ -12,7 +12,7 @@ from epl_prediction.features import build_feature_snapshot
 from epl_prediction.serialization import content_sha256
 
 from .archive_authentication import bound_inventory
-from .completed_score_archive import CompletedArchiveSource, ODDS_NAMES, fixture_query_scopes
+from .completed_score_archive import CompletedArchiveSource, ODDS_NAMES, archived_cutoff_inventory, fixture_query_scopes
 from .local_history import _configuration
 from .source_archive import API_SOURCE, CSV_SOURCE, _canonical, _digest, _fixture_info, _require, _utc
 from .strict_score_archive import ArchivedScoreSource, ArchivedScoreEvidence, INITIAL_API, INITIAL_CSV
@@ -60,6 +60,8 @@ def _history_scopes(cycle, history):
                            'https://api.football-data.org/v4/competitions/PL/matches',
                            {'season': int(fixture['season_label'][:4])})
     _require(receipt == history['captures']['season_fixtures'], 'COLLECTED_CAPTURE_MISMATCH')
+    if 'eligibility_as_of_utc' in history['coverage']:
+        return tuple(history['captures'][role]['parameters'] for role in ('historical_completions', 'coverage_gap'))
     return fixture_query_scopes(json.loads(raw), fixture['provider_match_id'])
 
 
@@ -92,18 +94,27 @@ class _CollectedScores:
         _require(doc['fixture'] == _fixture_info(fixture), 'SOURCE_TARGET_FIXTURE_MISMATCH')
         cutoff = _utc(doc['score_cutoff_utc'])
         packets = self._read_captures(cutoff, fixture.season_start_date.year)
-        matches, rows = ArchivedScoreSource.select_matches(fixture, cutoff, *packets)
+        matches, rows = ArchivedScoreSource.select_matches(fixture, cutoff, *packets,
+            eligibility_as_of=doc['coverage'].get('eligibility_as_of_utc'))
         _require(matches and rows == doc['selected_versions'] and cutoff <= _utc(accepted),
                  'SOURCE_BINDING_VERSIONS_MISMATCH')
         return ArchivedScoreEvidence(cutoff, tuple(matches), 2)
 
 
-def _make_document(cycle, fixture, configuration_path, mapping_path):
+def _make_document(cycle, fixture, configuration_path, mapping_path, *, eligibility_as_of=None):
     receipts, bodies = _score_packets(cycle, fixture.season_start_date.year)
     cutoff = max(_utc(row['ingested_at_utc']) for row in receipts.values())
     _require(cutoff < fixture.kickoff_at_utc and fixture.status == 'TIMED', 'FIXTURE_NOT_PREDICTABLE')
-    matches, selected = ArchivedScoreSource.select_matches(fixture, cutoff, receipts, bodies)
-    scopes = fixture_query_scopes(bodies[INITIAL_API], fixture.provider_match_id)
+    matches, selected = ArchivedScoreSource.select_matches(fixture, cutoff, receipts, bodies,
+                                                          eligibility_as_of=eligibility_as_of)
+    if eligibility_as_of is None:
+        scopes = fixture_query_scopes(bodies[INITIAL_API], fixture.provider_match_id)
+    else:
+        # Keep the original provider parameters, signature and response unmodified.
+        scopes = tuple(read_capture(cycle, role)[0]['parameters']
+                       for role in ('historical_completions', 'coverage_gap'))
+        eligible, future = archived_cutoff_inventory(bodies[INITIAL_API], fixture, eligibility_as_of, *scopes)
+        _require(eligible == {m.provider_match_id for m in matches}, 'COVERAGE_RESULT_SET_MISMATCH')
     completion, rows, gap = _odds_packets(cycle, scopes=scopes)
     _, gap_filters = scopes
     api = receipts[INITIAL_API]
@@ -131,6 +142,11 @@ def _make_document(cycle, fixture, configuration_path, mapping_path):
                     football_data_capture_id=api['capture_id'], football_data_raw_sha256=api['raw_sha256'],
                     gap_from=gap_filters['from'], gap_to=gap_filters['to'], gap_capture_id=gap['capture_id'],
                     gap_raw_sha256=gap['raw_sha256'], gap_fixture_ids=[], binding_sha256=bindings['content_sha256'])
+    if eligibility_as_of is not None:
+        coverage.update(eligibility_as_of_utc=_utc(eligibility_as_of).isoformat(), future_prior_date_ids=sorted(future))
+        _require(all(_utc(row['trueEndTime']) <= _utc(eligibility_as_of) for row in rows)
+                 and max(_utc(r['ingested_at_utc']) for r in (*receipts.values(), completion, gap)) <= eligibility_as_of,
+                 'COLLECTED_CAPTURE_AFTER_CUTOFF')
     coverage['content_sha256'] = _digest(coverage)
     configuration = _configuration(Path(configuration_path).read_bytes())
     mapping = json.loads(Path(mapping_path).read_bytes())
@@ -145,9 +161,10 @@ def _make_document(cycle, fixture, configuration_path, mapping_path):
                 captures={r['role']: r for r in (*receipts.values(), completion, gap)})
 
 
-def accept_collection(cycle, fixture, configuration_path, mapping_path, *, history_directory=None):
+def accept_collection(cycle, fixture, configuration_path, mapping_path, *, history_directory=None,
+                      eligibility_as_of=None):
     """Background-only join and acceptance of the four captures. Retries preserve the original time."""
-    doc = _make_document(cycle, fixture, configuration_path, mapping_path)
+    doc = _make_document(cycle, fixture, configuration_path, mapping_path, eligibility_as_of=eligibility_as_of)
     raw = _canonical(doc)
     digest = hashlib.sha256(raw).hexdigest()
     directory = Path(history_directory if history_directory is not None else cycle).resolve()
@@ -259,7 +276,7 @@ class CollectedHistorySource(CompletedArchiveSource):
             return None
         doc, accepted = _accepted(self.history_directory)
         receipts, bodies = self.scores._read_captures(scores.cutoff_utc, fixture.season_start_date.year)
-        scopes = fixture_query_scopes(bodies[INITIAL_API], fixture.provider_match_id)
+        scopes = _history_scopes(self.cycle, doc)
         completion, rows, gap = _odds_packets(self.cycle, scopes=scopes)
         _require({r['role']: r for r in (*receipts.values(), completion, gap)} == doc['captures'],
                  'COLLECTED_CAPTURE_MISMATCH')

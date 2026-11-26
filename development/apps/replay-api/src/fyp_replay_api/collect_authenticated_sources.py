@@ -115,11 +115,11 @@ def secret(name):
     return value
 
 
-def requested_filters(cycle, role, fixture_id, verifier):
+def requested_filters(cycle, role, fixture_id, verifier, *, as_of=None):
     source, _, defaults = QUERIES[role]
     if fixture_id is None or source != 'oddspapi':
         return defaults
-    from .completed_score_archive import fixture_query_scopes
+    from .completed_score_archive import cutoff_query_scopes, fixture_query_scopes
     season, raw = read_capture(cycle, 'season_fixtures')
     season_source, endpoint, parameters = QUERIES['season_fixtures']
     if (season['source'], season['endpoint'], season['parameters'], season['http_status']) != (
@@ -128,7 +128,9 @@ def requested_filters(cycle, role, fixture_id, verifier):
     status, reason = verify_proof(season, load_proof(cycle, 'season_fixtures'), verifier, now())
     if status != 'passed':
         raise ValueError(reason)
-    completion, gap = fixture_query_scopes(json.loads(raw), fixture_id)
+    payload = json.loads(raw)
+    completion, gap = (fixture_query_scopes(payload, fixture_id) if as_of is None
+                       else cutoff_query_scopes(payload, fixture_id, as_of))
     if role == 'coverage_gap':
         return gap
     if role == 'completion_review':
@@ -136,7 +138,7 @@ def requested_filters(cycle, role, fixture_id, verifier):
     return completion
 
 
-def observe(role, filters=None):
+def observe(role, filters=None, *, on_provider_request=None):
     source, endpoint, defaults = QUERIES[role]
     if filters is None:
         filters = defaults
@@ -168,6 +170,8 @@ def observe(role, filters=None):
         observation = dict(peer_hostname=url.hostname, sni=sock.server_hostname, tls_protocol=sock.version(),
                            peer_chain_der_b64=[base64.b64encode(v).decode('ascii') for v in chain_der])
         tls_session = sock
+        if on_provider_request is not None:
+            on_provider_request()
         connection.request('GET', url.path + ('?' + urlencode(query) if query else ''), headers=headers)
         if connection.sock is not tls_session:
             raise ValueError('TLS_SESSION_CHANGED')
@@ -191,11 +195,12 @@ def observe(role, filters=None):
     return capture, raw, observation
 
 
-def collect(cycle, role, authority, *, fixture_id=None):
+def collect(cycle, role, authority, *, fixture_id=None, as_of=None, on_provider_request=None):
     directory = _directory(cycle, role)
     key = observer(authority)
     verifier = TransportVerifier(authority/'observer-public.pem')
-    filters = requested_filters(cycle, role, fixture_id, verifier)
+    filters = (requested_filters(cycle, role, fixture_id, verifier) if as_of is None
+               else requested_filters(cycle, role, fixture_id, verifier, as_of=as_of))
     source, endpoint, _ = QUERIES[role]
     expected_request = (source, endpoint, {k: str(v) for k, v in filters.items()})
     directory.mkdir(parents=True, exist_ok=True)
@@ -227,7 +232,8 @@ def collect(cycle, role, authority, *, fixture_id=None):
                     db.execute('BEGIN IMMEDIATE')
                     current = db.execute('SELECT id FROM captures WHERE role=?', (role,)).fetchone()
             if not current:
-                capture, raw, peer = observe(role, filters)
+                capture, raw, peer = (observe(role, filters) if on_provider_request is None else
+                                      observe(role, filters, on_provider_request=on_provider_request))
                 verifier.verify_peer(dict(peer, capture=capture), HOSTS[capture['source']])
                 db.execute('INSERT INTO captures VALUES (?,?,?,NULL,?,?)',
                            (capture['capture_id'], role, raw, canonical(capture), canonical(peer)))

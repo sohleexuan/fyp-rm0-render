@@ -43,7 +43,7 @@ export type HistoryItem={record_id:string;execution_id:string;provider_match_id:
 type LocalStrictPrediction={schema_version:'local-strict-prediction-record-v1';snapshot_checks_passed:true;input_cutoff_utc:string;
   feature_snapshot_sha256:string;execution_started_at_utc:string;execution_completed_at_utc:string};
 export type HistoryList={schema_version:'development-preview-history-v1';page:number;page_size:number;total:number;has_more:boolean;sort:'saved_at_desc_record_id_desc';items:HistoryItem[];filters:HistoryFilters;filter_options:HistoryOptions};
-export type SavedRecord={record_id:string;execution_id:string;provider_match_id:number;saved_at_utc:string;result_status:ResultStatus;content_sha256:string;document:{
+export type SavedRecord={record_id:string;execution_id:string;provider_match_id:number;saved_at_utc:string;result_status:ResultStatus;content_sha256:string;general_viewing?:boolean;document:{
   schema_version:'development-preview-record-v1';mode:'development_preview';publishable:false;strict_snapshot_passed:false;evidence_kind:HistoryItem['evidence_kind'];
   fixture:UpcomingFixture;execution_id:string;preview:Preview;input:{revision:string;feature_names:string[];feature_values:(number|null)[];missing_features:string[];dataset_version:string;configuration_version:string;feature_snapshot_sha256:string};
   version_association?:unknown;
@@ -178,6 +178,10 @@ export async function getDevelopmentHistory(page:number,signal:AbortSignal,filte
   return parseHistory(await request(`/api/v1/development-previews?${params}`,signal),page,filters);
 }
 export async function getDevelopmentRecord(id:string,signal:AbortSignal){ensure(UUID.test(id));return parseSavedRecord(await request(`/api/v1/development-previews/${id}`,signal),id);}
+export async function allowGeneralViewing(record:SavedRecord,signal:AbortSignal){
+  const result=object(await request(`/api/v1/development-previews/${record.record_id}/general-viewing`,signal,true));
+  ensure(result.general_viewing===true&&result.record_id===record.record_id&&result.content_sha256===record.content_sha256);
+}
 export function parseResultLink(value:unknown,saved:SavedRecord):ResultLinkReceipt{
   const d=object(value);ensure(d.schema_version==='development-result-link-v1'&&d.committed===true&&d.record_id===saved.record_id&&d.provider_match_id===saved.provider_match_id&&['linked','already_linked','conflict'].includes(d.state as string));
   resultStatus(d.result_status,saved.document.fixture,saved.document.evidence_kind,{generated:saved.document.preview.completed_at_utc,saved:saved.saved_at_utc,cutoff:saved.document.preview.input_cutoff_utc});const s=d.result_status as ResultStatus;

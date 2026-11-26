@@ -212,6 +212,10 @@ def hosted_admin(settings, control, *, local_isolated=False, archive_mode=False)
             stats.update(source_mode='provider', schedule_api_requests=client.request_count,
                          schedule_csv_requests=client.csv_request_count,
                          provider_requests=client.request_count + client.csv_request_count + probe_requests)
+        prepared = getattr(app.state.preparation_service.evidence_reader, 'prepared_store', None)
+        if prepared is not None:
+            stats['strict_preparation_provider_requests'] = prepared.provider_requests
+            stats['provider_requests'] += stats['strict_preparation_provider_requests']
         return stats
 
     @admin.get('/data-sources')
@@ -364,7 +368,9 @@ def create_app():
     from fyp_replay_api.ou_shap_display import OuShapDisplayService, router as ou_shap_router
     from fyp_replay_api.poisson_shap_display import PoissonShapDisplayService, router as goals_shap_router
     from fyp_replay_api.prediction_inference import router as closed_inference_router
-    from fyp_replay_api.prediction_preparation import PreparationService, registered_model_check, router as preparation_router
+    from fyp_replay_api.prediction_preparation import (
+        PreparationService, registered_model_check, router as preparation_router, strict_admin_router,
+    )
     from fyp_replay_api.public_predictions import (
         PublicPredictionService, PublicForecastService, router as public_router, forecast_router,
     )
@@ -435,13 +441,36 @@ def create_app():
             source_archive=source_archive,
         )
     else:
-        reader = StrictHistoryReader(utc_now, strict)
+        from fyp_replay_api.collected_history import CollectedHistorySource
+        from fyp_replay_api.prepared_fixture_store import PreparedFixtureStore
+        from fyp_replay_api.strict_season_archive import StrictSeasonArchives, SeasonArchiveSchedule
+        from cloud_strict_bundle import BUNDLE_SHA256_ENV
+        season_archives = None
+        if all(isinstance(selection.source, CollectedHistorySource) for selection in strict.selections.values()):
+            season_archives = StrictSeasonArchives(strict, history_store.database, state_directory / 'accepted-seasons')
+            app.state.season_archives = season_archives
+            for selection in strict.selections.values():
+                selection.source.accepted_season_archives = season_archives
+            schedule = SeasonArchiveSchedule(season_archives, schedule)
+        prepared_path = os.environ.get('FYP_STRICT_PREPARED_DIRECTORY')
+        if prepared_path is None and os.environ.get(BUNDLE_SHA256_ENV):
+            prepared_path = str(state_directory / 'prepared-fixture-cache')
+        prepared_store = None
+        if prepared_path is not None:
+            durable = Path(prepared_path)
+            release_digest = os.environ.get(BUNDLE_SHA256_ENV)
+            if not release_digest or not durable.is_absolute():
+                raise ValueError('STRICT_DURABLE_PREPARATION_DIRECTORY_REQUIRED')
+            prepared_store = PreparedFixtureStore(durable, release_digest, strict, history_store.database,
+                                                 postgres=True, archive_service=season_archives)
+        reader = StrictHistoryReader(utc_now, strict, prepared_store=prepared_store)
     preparation = PreparationService(schedule, reader, prepared_input_enabled=strict is None,
                                      strict_schedule=strict is not None,
                                      model_check=registered_model_check(control, ORIGINAL))
     runner = CloudPreviewProcess(DEVELOPMENT, work_directory=state_directory / 'workers')
     preview = PreviewService(
         schedule, reader, enabled=True, runner=runner, model_control=control, max_runs=2,
+        per_fixture_limit=getattr(reader, 'prepared_store', None) is not None,
         strict_preflight=preparation.admit_local_strict if strict is not None else None,
     )
     history = HistoryService(True, history_store, preview, read_enabled=True)
@@ -464,6 +493,7 @@ def create_app():
     app.state.poisson_shap_display = PoissonShapDisplayService()
     app.state.public_predictions = PublicPredictionService(
         allowed_records={key: record['content_sha256'] for key, record in config.public_predictions.items()},
+        admission_store=history_store if strict is not None else None,
         calibration_service=calibration,
     )
     app.state.public_forecasts = PublicForecastService(allowed_records=config.public_forecasts)
@@ -473,6 +503,11 @@ def create_app():
         saved_shap_router, wdl_shap_router, ou_shap_router, goals_shap_router,
     ):
         app.include_router(router)
+    if getattr(reader, 'prepared_store', None) is not None:
+        app.include_router(strict_admin_router)
+    if getattr(app.state, 'season_archives', None) is not None:
+        from fyp_replay_api.admin_strict_import import router as strict_import_router
+        app.include_router(strict_import_router)
 
     replay = synthetic_replay_app()
     admin_lifespan = app.router.lifespan_context

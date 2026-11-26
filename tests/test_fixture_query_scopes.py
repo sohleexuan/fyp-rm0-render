@@ -7,8 +7,10 @@ import pytest
 
 from fyp_replay_api import collect_authenticated_sources as collector
 from fyp_replay_api import collected_history
+from fyp_replay_api import season_collection_pool
 from fyp_replay_api.completed_score_archive import (
-    COMPLETION_FILTERS, GAP_FILTERS, CompletedArchiveSource, fixture_query_scopes,
+    COMPLETION_FILTERS, GAP_FILTERS, CompletedArchiveSource, archived_cutoff_inventory, cutoff_query_scopes,
+    fixture_query_scopes,
 )
 from fyp_replay_api.source_archive import SourceArchiveError, _utc
 from fyp_replay_api.strict_score_archive import INITIAL_API
@@ -131,3 +133,57 @@ def test_assembly_rejects_gap_that_stops_at_previous_fixture_date(season):
         CompletedArchiveSource.assemble_history(
             fixture, None, None, None, None, None, None, None,
             {INITIAL_API: season}, None, None, {'request_parameters': GAP_FILTERS}, None)
+
+
+def test_archive_reuse_selects_only_history_available_at_its_own_cutoff(season):
+    rows = season['matches']
+    for row in rows:
+        row['status'] = 'FINISHED' if row['utcDate'] < '2026-11-25' else 'TIMED'
+    anchor, selected = rows[110], rows[111]
+    fixture = SimpleNamespace(provider_match_id=selected['id'], kickoff_at_utc=_utc(selected['utcDate']))
+    completion, gap = fixture_query_scopes(season, anchor['id'])
+    as_of = _utc('2026-11-25T19:45:00Z')
+    historical, future = archived_cutoff_inventory(season, fixture, as_of, completion, gap)
+    assert historical == {row['id'] for row in rows[:110]}
+    assert future == {anchor['id']}
+    assert selected['id'] not in historical | future
+    with pytest.raises(SourceArchiveError, match='COVERAGE_GAP_DOES_NOT_REACH_CUTOFF'):
+        archived_cutoff_inventory(season, fixture, _utc('2026-11-27T00:00:01Z'), completion, gap)
+    anchor['utcDate'] = '2026-11-25T18:45:00Z'
+    with pytest.raises(SourceArchiveError, match='COVERAGE_RESULT_SET_MISMATCH'):
+        archived_cutoff_inventory(season, fixture, as_of, completion, gap)
+
+
+def test_rolling_collection_query_ends_before_next_unplayed_fixture(season):
+    rows = season['matches']
+    for i,row in enumerate(rows):
+        row['status'] = 'FINISHED' if i < 110 else 'TIMED'
+    at = _utc('2026-11-25T19:45:00Z')
+    target = SimpleNamespace(provider_match_id=rows[111]['id'], kickoff_at_utc=_utc(rows[111]['utcDate']))
+    completion, gap = cutoff_query_scopes(season, target.provider_match_id, at)
+    assert gap['to'] == '2026-11-27T19:59:59Z'
+    history, excluded = archived_cutoff_inventory(season, target, at, completion, gap)
+    assert history == {row['id'] for row in rows[:110]}
+    assert excluded == {rows[110]['id']}
+    with pytest.raises(SourceArchiveError, match='COVERAGE_RESULT_SET_MISMATCH'):
+        cutoff_query_scopes(season, target.provider_match_id, _utc(rows[110]['utcDate']))
+
+
+def test_prepare_requires_fresh_schedule_on_selected_revision_mismatch(season, tmp_path, monkeypatch):
+    at = _utc('2026-11-25T19:45:00Z')
+    fixture = SimpleNamespace(provider_match_id=season['matches'][111]['id'], season_id=2502)
+    base = SimpleNamespace(cycle=tmp_path / 'bundle', verifier=object())
+    packets = {role: dict(response_received_at_utc=at.isoformat(), raw_sha256=role)
+               for role in season_collection_pool.ROLES}
+    monkeypatch.setattr(season_collection_pool, '_read_cycle', lambda *args: (packets, season))
+    def mismatch(payload, selected):
+        assert selected is fixture
+        raise SourceArchiveError('SOURCE_TARGET_FIXTURE_MISMATCH')
+    monkeypatch.setattr(season_collection_pool, '_target', mismatch)
+    evidence, refresh = season_collection_pool._candidate(base, fixture, None, at)
+    assert evidence == (base.cycle, packets, season) and refresh == 'schedule'
+    def tampered(*args):
+        raise ValueError('MISMATCH')
+    monkeypatch.setattr(season_collection_pool, '_read_cycle', tampered)
+    with pytest.raises(SourceArchiveError, match='SOURCE_CAPTURE_PROOF_UNTRUSTED'):
+        season_collection_pool._candidate(base, fixture, None, at)

@@ -143,6 +143,31 @@ class PreviewStore:
 
     def detail(self,record_id):return self._one('record_id',record_id)
 
+    def general_view_admissions(self, record_id=None):
+        """Read explicit display decisions without enumerating prediction history."""
+        with self.database.connect() as connection:
+            connection.execute('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY')
+            # Older installations still serve their packaged display list before migration.
+            if connection.execute("SELECT to_regclass('fr3_preview.general_view_admissions')").fetchone()[0] is None:
+                return {}
+            query = 'SELECT record_id,content_sha256 FROM fr3_preview.general_view_admissions'
+            if record_id is not None:
+                rows = connection.execute(query + ' WHERE record_id=%s', (record_id,))
+            else:
+                rows = connection.execute(query + ' ORDER BY admitted_at DESC,record_id DESC LIMIT 100')
+            return {str(rid): fingerprint for rid, fingerprint in rows}
+
+    def allow_general_view(self, record_id, fingerprint):
+        with self.database.connect() as connection:
+            connection.execute('''INSERT INTO fr3_preview.general_view_admissions(record_id,content_sha256)
+                SELECT record_id,content_sha256 FROM fr3_preview.records
+                WHERE record_id=%s AND content_sha256=%s AND document->>'evidence_kind'='local_strict_prediction'
+                ON CONFLICT (record_id) DO NOTHING''', (record_id, fingerprint))
+            row = connection.execute('SELECT content_sha256 FROM fr3_preview.general_view_admissions WHERE record_id=%s',
+                                     (record_id,)).fetchone()
+            if not row or row[0] != fingerprint:
+                raise HistoryError('GENERAL_VIEW_ADMISSION_CONFLICT', 409)
+
     def _one(self,column,identifier,missing_ok=False):
         try:
             UUID(identifier)

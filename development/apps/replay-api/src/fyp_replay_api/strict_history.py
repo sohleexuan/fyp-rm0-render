@@ -31,6 +31,7 @@ class StrictHistoryEvidence:
 class StrictFixtureSelection:
     source: object
     cutoff_utc: datetime
+    expected_snapshot_sha256: str | None = None
 
     def __post_init__(self):
         if not callable(self.source):
@@ -60,13 +61,14 @@ class StrictFixtureSource:
 class StrictHistoryReader:
     """Receive a fixture timeline and league history without filling missing evidence."""
 
-    def __init__(self, clock, source, *, input_cutoff_utc=None):
+    def __init__(self, clock, source, *, input_cutoff_utc=None, prepared_store=None):
         if not callable(source) and not isinstance(source, StrictFixtureSource):
             raise ValueError('INVALID_STRICT_HISTORY_SOURCE')
         if isinstance(source, StrictFixtureSource) and input_cutoff_utc is not None:
             raise ValueError('FIXTURE_CUTOFF_ALREADY_BOUND')
         self.clock = clock
         self.source = source
+        self.prepared_store = prepared_store
         self.input_cutoff = instant(input_cutoff_utc) if input_cutoff_utc is not None else None
 
     def read(self, fixture):
@@ -81,11 +83,15 @@ class StrictHistoryReader:
             return failure('FIXTURE_NOT_PREDICTABLE')
 
         source, fixed_cutoff = self.source, self.input_cutoff
+        retained_digest = None
         if isinstance(source, StrictFixtureSource):
             selected = source.selections.get(fixture.provider_match_id)
+            if selected is None and self.prepared_store is not None:
+                selected = self.prepared_store.read(fixture)
             if selected is None:
                 return failure('STRICT_HISTORY_EVIDENCE_MISSING')
             source, fixed_cutoff = selected.source, selected.cutoff_utc
+            retained_digest = selected.expected_snapshot_sha256
 
         try:
             evidence = source(fixture)
@@ -126,6 +132,8 @@ class StrictHistoryReader:
             return failure('EVIDENCE_MODE_MISMATCH')
 
         digest = content_sha256(snapshot)
+        if retained_digest is not None and digest != retained_digest:
+            return failure('STRICT_HISTORY_EVIDENCE_INVALID')
         snapshot_id = ('synthetic-strict-' if synthetic else 'strict-') + digest
         try:
             declaration = InputSnapshotDeclaration(

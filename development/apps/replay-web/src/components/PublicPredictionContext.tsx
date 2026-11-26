@@ -47,8 +47,10 @@ export function PublicLimitationNotice({record}:{record:PublicPrediction}){
     </li>)}</ul>
     <p>{context.supplementary.included_in_selected_models===false?'Player availability, referee, weather and news inputs are not included in these selected feature sets.':'Supplementary-feature inclusion is unverified for these configurations.'} Whether this information was available is unknown/unverified; this page does not check sources or confirm that information was absent.</p>
     <p className="small">Retained generation-time cutoff: <RecordedTime value={context.input_cutoff_at_utc}/>. Completeness counts describe named saved fields, not source coverage, freshness, quality, calibration or prediction eligibility. Opponent-adjusted inputs remain in the full saved-input table but are outside the selected C21/CS25 configurations.</p>
-    <p><strong>Development preview / Not publishable.</strong> The original strict-snapshot checks have not passed. Valid processing or an available explanation does not establish eligibility or guarantee an outcome.</p>
-    <details><summary>Retained prediction limitations</summary><ul>{record.limitations.map(s=><li key={s}>{s}</li>)}</ul><p>Independent history coverage, original publication, actual completion times and source authenticity remain unverified. No confidence score, uncertainty interval or performance estimate is inferred from missing-field counts.</p></details>
+    <p><strong>Development preview / Not publishable.</strong> {record.snapshot_checks_passed
+      ? 'The strict snapshot checks passed before this prediction was saved.'
+      : 'The original strict-snapshot checks have not passed. Valid processing or an available explanation does not establish eligibility or guarantee an outcome.'}</p>
+    <details><summary>Retained prediction limitations</summary><ul>{record.limitations.map(s=><li key={s}>{s}</li>)}</ul><p>No confidence score, uncertainty interval or performance estimate is inferred from missing-field counts.</p></details>
   </section>;
 }
 

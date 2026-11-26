@@ -6,4 +6,6 @@ __pycache__
 **/node_modules
 **/dist
 **/.runtime/strict-*
+**/.runtime/selected-*
+**/.runtime/update-pg-*
 reports

@@ -193,10 +193,14 @@ class AuthService:
 
 
 def check_csrf(request: Request):
+    _check_csrf_media_type(request, 'application/json')
+
+
+def _check_csrf_media_type(request: Request, expected: str):
     settings = request.app.state.auth.settings
-    content_type = request.headers.get('content-type', '').split(';', 1)[0].strip().lower()
+    media_types = [value.split(';', 1)[0].strip().lower() for value in request.headers.getlist('content-type')]
     if (request.headers.getlist('origin') != [settings.frontend_origin]
-            or request.headers.getlist('x-fyp-admin') != ['1'] or content_type != 'application/json'):
+            or request.headers.getlist('x-fyp-admin') != ['1'] or media_types != [expected]):
         raise HTTPException(403, 'REQUEST_REJECTED')
 
 
@@ -210,6 +214,15 @@ def require_identity(request: Request):
 def require_admin(request: Request):
     if request.method not in ('GET', 'HEAD', 'OPTIONS'):
         check_csrf(request)
+    return _admin_identity(request)
+
+
+def require_admin_zip(request: Request):
+    _check_csrf_media_type(request, 'application/zip')
+    return _admin_identity(request)
+
+
+def _admin_identity(request: Request):
     identity = require_identity(request)
     if identity.role != 'admin':
         raise HTTPException(403, 'ADMIN_REQUIRED')

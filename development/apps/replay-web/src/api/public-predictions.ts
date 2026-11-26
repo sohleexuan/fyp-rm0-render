@@ -19,7 +19,7 @@ export type GoalsOutput=PublicGoalsOutput;
 export type PublicTask={task:PublicTaskName;status:'computed'|'unavailable';reason_code:string|null;model:PublicModel;output:ClassifierOutput|GoalsOutput|null};
 export type PublicComparison={input_cutoff_at_utc:string|null;data_fetched_at_utc:string|null;dataset_version:string|null;configuration_version:string|null;timing_state:'recorded'|'unknown'|'inconsistent';reason_codes:string[]};
 export type PublicLimitationContext={input_cutoff_at_utc:string|null;missing_shots:string[]|null;zero_shots:string[]|null;tasks:{task:PublicTaskName;feature_set:'C21'|'CS25'|null;counts:{fields:number;numeric:number;zero:number;missing:number}|null;fitted_missing_handling_recorded:boolean}[];supplementary:{included_in_selected_models:false|null;availability:'unknown'}};
-export type PublicPrediction=PublicSummary&{schema_version:'public-prediction-v1';input:{features:PublicFeature[]};tasks:Record<PublicTaskName,PublicTask>;limitations:string[];comparison:PublicComparison;limitation_context:PublicLimitationContext};
+export type PublicPrediction=PublicSummary&{schema_version:'public-prediction-v1';snapshot_checks_passed?:true;input:{features:PublicFeature[]};tasks:Record<PublicTaskName,PublicTask>;limitations:string[];comparison:PublicComparison;limitation_context:PublicLimitationContext};
 export type PublicPredictionList={schema_version:'public-predictions-v1';items:PublicSummary[];unavailable_count:number};
 export type PublicCalibrationBin={bin:number;lower:number;upper:number;upper_inclusive:boolean;count:number;mean_probability:number|null;observed_frequency:number|null};
 export type PublicCalibrationVariant={model_id:string;variant:'raw'|'sigmoid';selected:boolean;metrics:{log_loss:number;accuracy:number;brier:number;macro_f1?:number;f1?:number;roc_auc?:number|null;roc_auc_reason?:null};bins:Record<string,PublicCalibrationBin[]>};
@@ -45,7 +45,10 @@ function vector(v:unknown,n:number):asserts v is number[]{ensure(Array.isArray(v
 const same=(a:unknown,b:unknown)=>JSON.stringify(a)===JSON.stringify(b);
 function model(value:unknown){const m=object(value);keys(m,['model_id','version_id','model_version_id','processing']);[m.model_id,m.version_id,m.model_version_id].forEach(text);ensure(m.processing==='raw'||m.processing==='sigmoid');}
 function summary(value:unknown,detail=false){
-  const d=object(value);keys(d,[...(detail?['schema_version','input','tasks','limitations','comparison','limitation_context']:[]),'record_id','content_sha256','fixture','generated_at_utc','saved_at_utc','mode','publishable']);
+  const d=object(value);
+  const strictStatus=detail&&Object.hasOwn(d,'snapshot_checks_passed');
+  keys(d,[...(detail?['schema_version','input','tasks','limitations','comparison','limitation_context']:[]),...(strictStatus?['snapshot_checks_passed']:[]),'record_id','content_sha256','fixture','generated_at_utc','saved_at_utc','mode','publishable']);
+  if(strictStatus)ensure(d.snapshot_checks_passed===true);
   ensure(typeof d.record_id==='string'&&UUID.test(d.record_id)&&typeof d.content_sha256==='string'&&HASH.test(d.content_sha256)&&d.mode==='development_preview'&&d.publishable===false);
   instant(d.generated_at_utc);instant(d.saved_at_utc);ensure(Date.parse(d.generated_at_utc)<=Date.parse(d.saved_at_utc));
   const f=object(d.fixture);keys(f,['provider_match_id','home_team','away_team','season_label','kickoff_at_utc']);

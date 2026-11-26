@@ -1,0 +1,98 @@
+"""Authenticate two retained acquisitions, persist their update, and recover on an empty host."""
+from concurrent.futures import ThreadPoolExecutor
+from datetime import timedelta
+from io import BytesIO
+import os
+from pathlib import Path
+from types import SimpleNamespace
+from zipfile import ZIP_DEFLATED, ZipFile
+
+import pytest
+
+from fyp_replay_api.source_archive import SourceArchiveError, _utc
+from fyp_replay_api.strict_release_config import load_strict_source
+from fyp_replay_api.strict_season_archive import FILES, SeasonArchiveSchedule, StrictSeasonArchives, _hash
+
+
+REPOSITORY = Path(__file__).resolve().parents[1]
+
+
+@pytest.fixture(scope='module')
+def releases():
+    evidence = REPOSITORY.parents[1] / 'reports/strict-third-render-release-20261125-01'
+    manifest = Path(os.environ.get('FYP_TEST_STRICT_SEASON_BUNDLE', evidence / 'unpacked/strict-forecast.json'))
+    key = Path(os.environ.get('FYP_STRICT_FORECAST_COLLECTOR_PUBLIC_KEY_FILE',
+                              manifest.parents[1] / 'rollback-strict-source-collector-public.pem'))
+    ca = Path(os.environ.get('FYP_STRICT_FORECAST_CA_BUNDLE_FILE', REPOSITORY / 'cloud_src/ca-bundle.pem'))
+    if not all(p.is_file() for p in (manifest, key, ca)):
+        pytest.skip('Provide the retained strict season release and its matching verifier key')
+    full = load_strict_source(manifest, public_key=str(key.resolve()), ca_bundle=str(ca.resolve()))
+    ordered = sorted(full.selections.values(), key=lambda s: s.source.season_capture()[1])
+    old, new = ordered[0], ordered[-1]
+    assert old.source.cycle != new.source.cycle
+    return SimpleNamespace(selections={1: old}), full, old.source.cycle, new.source.cycle
+
+
+def pack(cycle, tamper=None):
+    stream = BytesIO()
+    with ZipFile(stream, 'w', ZIP_DEFLATED) as archive:
+        for member in FILES:
+            raw = (cycle/member).read_bytes()
+            archive.writestr(member, raw + b'1' if member == tamper else raw)
+    return stream.getvalue()
+
+
+def test_real_archive_concurrent_import_and_cold_postgres_restore(releases, pg_database, tmp_path, monkeypatch):
+    baseline, full, old_cycle, new_cycle = releases
+    old_raw, new_raw = pack(old_cycle), pack(new_cycle)
+    service = StrictSeasonArchives(baseline, pg_database, tmp_path/'warm')
+    first = service.current()
+    assert first.status['source'] == 'release' and len(first.completed) == 100
+    # A prior deployment may already have persisted exactly its initial bundle.
+    with pg_database.connect() as db:
+        db.execute('''INSERT INTO fr3_preview.strict_season_archives
+            (season_id,archive_sha256,package_sha256,package,observed_at,completed_matches)
+            VALUES (%s,%s,%s,%s,%s,%s)''', (first.status['season_id'], first.status['archive_sha256'],
+            _hash(old_raw), old_raw, first.status['observed_at_utc'], len(first.completed)))
+    upgraded = StrictSeasonArchives(full, pg_database, tmp_path/'upgraded')
+    assert upgraded.status()['source'] == 'release' and upgraded.status()['completed_matches'] == 110
+
+    with ThreadPoolExecutor(max_workers=2) as tasks:
+        accepted = list(tasks.map(service.import_archive, (new_raw, new_raw)))
+    assert sorted(r['already_accepted'] for r in accepted) == [False, True]
+    assert len({r['accepted_at_utc'] for r in accepted}) == 1
+    with pytest.raises(SourceArchiveError, match='STRICT_ARCHIVE_STALE'):
+        service.import_archive(old_raw)
+    with pytest.raises(SourceArchiveError):
+        service.import_archive(pack(new_cycle, 'captures/season_results_csv/response.raw'))
+    with pg_database.connect() as db:
+        assert db.execute('SELECT count(*) FROM fr3_preview.strict_season_archives').fetchone() == (2,)
+        assert db.execute("""SELECT
+            has_column_privilege(current_user,'fr3_preview.strict_season_archives','accepted_at','INSERT'),
+            has_table_privilege(current_user,'fr3_preview.strict_season_archives','UPDATE'),
+            has_table_privilege(current_user,'fr3_preview.strict_season_archives','DELETE')""").fetchone() == (False,)*3
+
+    cold = StrictSeasonArchives(baseline, pg_database, tmp_path/'empty')
+    final = cold.current()
+    assert final.status['source'] == 'postgres' and final.status['archive_sha256'] == accepted[0]['archive_sha256']
+    assert first.completed < final.completed and len(final.completed - first.completed) == 10
+    for member in FILES:
+        assert (final.cycle/member).read_bytes() == (new_cycle/member).read_bytes()
+    monkeypatch.setattr(cold, '_verify', lambda *args: pytest.fail('Hot read reloaded archive bytes'))
+    assert cold.status() == final.status
+
+
+@pytest.mark.parametrize('delta', [-1, 0, 1])
+def test_normal_schedule_uses_newer_observation_for_release_or_import(releases, pg_database, tmp_path, delta):
+    baseline, _, _, _ = releases
+    service = StrictSeasonArchives(baseline, pg_database, tmp_path)
+    inventory = service.current()
+    observed = _utc(inventory.status['observed_at_utc'])
+    # Isolate schedule precedence from the wall-clock date on which this test is run.
+    view = SimpleNamespace(state='available', retrieved_at_utc=observed + timedelta(seconds=delta))
+    fallback = SimpleNamespace(clock=lambda: observed + timedelta(minutes=1), cached_fixtures=lambda query: view)
+    chosen = SeasonArchiveSchedule(service, fallback).fixtures()
+    if delta >= 0:
+        assert chosen is view
+    else:
+        assert chosen.schedule_mode == 'archive' and chosen.retrieved_at_utc == observed

@@ -76,6 +76,65 @@ def fixture_query_scopes(season_payload, provider_match_id):
             {'tournamentId': 17, 'from': utc_text(split), 'to': utc_text(boundary)})
 
 
+def archived_cutoff_inventory(payload, fixture, as_of, completion_parameters, gap_parameters):
+    """Bound a selected target to the actual intervals of an existing signed collection."""
+    # Reuse the independent full-season schedule checks, including target identity.
+    full_scope, _ = fixture_query_scopes(payload, fixture.provider_match_id)
+    boundary = fixture.kickoff_at_utc.replace(hour=0, minute=0, second=0, microsecond=0)
+    as_of = _utc(as_of)
+    _require(as_of < fixture.kickoff_at_utc, 'FIXTURE_NOT_PREDICTABLE')
+    completed = {k: str(v) for k, v in completion_parameters.items()}
+    gap = {k: str(v) for k, v in gap_parameters.items()}
+    _require(set(completed) == {'from','to','tournamentId','statusId'}
+             and set(gap) == {'from','to','tournamentId'}
+             and completed['from'] == full_scope['from'] and completed['statusId'] == '2'
+             and completed['tournamentId'] == gap['tournamentId'] == '17'
+             and completed['to'] == gap['from']
+             and _utc(completed['from']) < _utc(gap['from']) < _utc(gap['to'])
+             and _utc(gap['to']) >= min(boundary, as_of), 'COVERAGE_GAP_DOES_NOT_REACH_CUTOFF')
+    eligible, future = set(), set()
+    for row in payload['matches']:
+        kickoff = _utc(row['utcDate'])
+        if kickoff >= boundary:
+            continue
+        if kickoff > as_of:
+            _require(row['status'] in ('SCHEDULED','TIMED'), 'COVERAGE_FUTURE_FIXTURE_UNVERIFIED')
+            future.add(row['id'])
+        else:
+            # An elapsed kickoff without a certified full-time result is a gap, even when
+            # the older football-data capture still describes the game as scheduled.
+            _require(row['status'] == 'FINISHED' and kickoff < _utc(completed['to']),
+                     'COVERAGE_RESULT_SET_MISMATCH')
+            eligible.add(row['id'])
+    return eligible, future
+
+
+def cutoff_query_scopes(payload, match_id, as_of):
+    """Request actual prior completions and a non-overlapping gap for the present selection."""
+    completion, gap = fixture_query_scopes(payload, match_id)
+    rows = payload['matches']
+    target = next(r for r in rows if r['id'] == match_id)
+    end = _utc(target['utcDate']).replace(hour=0, minute=0, second=0, microsecond=0)
+    cutoff = _utc(as_of)
+    prior = [r for r in rows if _utc(r['utcDate']) < end]
+    elapsed = [r for r in prior if _utc(r['utcDate']) <= cutoff]
+    _require(elapsed and all(r['status'] == 'FINISHED' for r in elapsed),
+             'COVERAGE_RESULT_SET_MISMATCH')
+    future = [_utc(r['utcDate']) for r in prior if _utc(r['utcDate']) > cutoff]
+    if future:
+        # Avoid a provider's inclusive upper bound also returning the next game.
+        end = min(end, min(future) - timedelta(seconds=1))
+    latest = max(_utc(r['utcDate']) for r in elapsed)
+    split = min(latest.replace(hour=0, minute=0, second=0, microsecond=0) + timedelta(days=1), end)
+    if split == end:
+        split = latest + timedelta(seconds=1)
+    _require(latest < split < end and min(cutoff, _utc(target['utcDate']).replace(
+        hour=0, minute=0, second=0, microsecond=0)) <= end, 'COVERAGE_GAP_DOES_NOT_REACH_CUTOFF')
+    completion['to'] = gap['from'] = split.isoformat().replace('+00:00', 'Z')
+    gap['to'] = end.isoformat().replace('+00:00', 'Z')
+    return completion, gap
+
+
 def read_odds_capture(directory, filters, *, empty=False):
     """Verify original response bytes, provider versions and the post-commit receipt."""
     directory = Path(directory)
@@ -209,11 +268,19 @@ class CompletedArchiveSource:
         # Match-day results are outside strict history. The checked empty interval
         # must cover the start of the target's UTC date.
         boundary = _utc(fixture.kickoff_at_utc).replace(hour=0, minute=0, second=0, microsecond=0)
-        _, gap_filters = fixture_query_scopes(bodies[INITIAL_API], fixture.provider_match_id)
-        _require(_utc(gap_filters['to']) == boundary and
-                 (gap.get('parameters') == {k: str(v) for k, v in gap_filters.items()}
-                  or gap.get('request_parameters') == gap_filters),
-                 'COVERAGE_GAP_DOES_NOT_REACH_TARGET')
+        payload = bodies[INITIAL_API]
+        cutoff_scope = coverage.get('eligibility_as_of_utc') if isinstance(coverage, dict) else None
+        if cutoff_scope is None:
+            _, gap_filters = fixture_query_scopes(payload, fixture.provider_match_id)
+            _require(_utc(gap_filters['to']) == boundary and
+                     (gap.get('parameters') == {k: str(v) for k, v in gap_filters.items()}
+                      or gap.get('request_parameters') == gap_filters),
+                     'COVERAGE_GAP_DOES_NOT_REACH_TARGET')
+            prior = {row['id'] for row in payload['matches'] if _utc(row['utcDate']) < boundary}
+        else:
+            gap_filters = gap['parameters']
+            prior, future = archived_cutoff_inventory(payload, fixture, cutoff_scope,
+                                                      completion['parameters'], gap_filters)
         _require(bindings['schema_version'] == 'completed-score-bindings-v1'
                  and bindings['target_provider_match_id'] == fixture.provider_match_id
                  and bindings['completion_capture_id'] == completion['capture_id']
@@ -221,7 +288,6 @@ class CompletedArchiveSource:
                  'COMPLETION_BINDING_MISMATCH')
         api, csv_receipt = receipts[INITIAL_API], receipts[INITIAL_CSV]
         aliases = load_aliases()
-        payload = bodies[INITIAL_API]
         all_rows = payload['matches']
         known = {team(row[side], aliases).canonical_team_id for row in all_rows
                  for side in ('homeTeam', 'awayTeam')}
@@ -229,8 +295,6 @@ class CompletedArchiveSource:
                   team(row['awayTeam'], aliases).canonical_team_id) for row in all_rows}
         _require(None not in known and len(known) == 20 and len(all_rows) == len(pairs) == 380
                  and all(home != away for home, away in pairs), 'COVERAGE_SEASON_INCOMPLETE')
-        prior = {row['id'] for row in all_rows
-                 if _utc(row['utcDate']).date() < fixture.kickoff_at_utc.date()}
         _require(prior == {row.provider_match_id for row in scores.matches}
                  and all(row['status'] == 'FINISHED' for row in all_rows if row['id'] in prior),
                  'COVERAGE_RESULT_SET_MISMATCH')
@@ -244,6 +308,8 @@ class CompletedArchiveSource:
             gap_capture_id=gap['capture_id'], gap_raw_sha256=gap['raw_sha256'],
             gap_fixture_ids=[], binding_sha256=bindings['content_sha256'],
         )
+        if cutoff_scope is not None:
+            expected_coverage.update(eligibility_as_of_utc=cutoff_scope, future_prior_date_ids=sorted(future))
         _require(coverage == dict(expected_coverage, content_sha256=_digest(expected_coverage)),
                  'COVERAGE_BINDING_MISMATCH')
 

@@ -52,6 +52,40 @@ GRANT USAGE ON SCHEMA fr3_preview TO fyp_fr3_preview_app;
 REVOKE ALL ON fr3_preview.records FROM PUBLIC,fyp_fr3_preview_app;
 GRANT SELECT,INSERT ON fr3_preview.records TO fyp_fr3_preview_app;
 
+CREATE TABLE IF NOT EXISTS fr3_preview.general_view_admissions (
+    record_id uuid PRIMARY KEY REFERENCES fr3_preview.records(record_id),
+    content_sha256 text NOT NULL CHECK (content_sha256 ~ '^[0-9a-f]{64}$'),
+    admitted_at timestamptz NOT NULL DEFAULT clock_timestamp()
+);
+REVOKE ALL ON fr3_preview.general_view_admissions FROM PUBLIC,fyp_fr3_preview_app;
+GRANT SELECT,INSERT ON fr3_preview.general_view_admissions TO fyp_fr3_preview_app;
+
+CREATE TABLE IF NOT EXISTS fr3_preview.strict_preparation_files (
+    sha256 text PRIMARY KEY,
+    body bytea NOT NULL,
+    CHECK (sha256 = encode(pg_catalog.sha256(body), 'hex'))
+);
+CREATE TABLE IF NOT EXISTS fr3_preview.strict_prepared_fixtures (
+    bundle_sha256 text NOT NULL CHECK (bundle_sha256 ~ '^[a-f0-9]{64}$'),
+    provider_match_id bigint NOT NULL CHECK (provider_match_id > 0),
+    fixture_revision text NOT NULL CHECK (fixture_revision ~ '^[a-f0-9]{64}$'),
+    archive_sha256 text NOT NULL CHECK (archive_sha256 ~ '^[a-f0-9]{64}$'),
+    files jsonb NOT NULL CHECK (jsonb_typeof(files) = 'object' AND files ? 'approval.json'),
+    retained_at timestamptz NOT NULL DEFAULT clock_timestamp(),
+    PRIMARY KEY (bundle_sha256, provider_match_id, fixture_revision, archive_sha256)
+);
+DO $$ DECLARE tab text; BEGIN
+    FOREACH tab IN ARRAY ARRAY['strict_preparation_files','strict_prepared_fixtures'] LOOP
+        IF NOT EXISTS(SELECT FROM pg_trigger WHERE tgrelid=to_regclass('fr3_preview.' || tab)
+                      AND tgname='strict_preparation_immutable') THEN
+            EXECUTE format('CREATE TRIGGER strict_preparation_immutable BEFORE UPDATE OR DELETE
+                ON fr3_preview.%I FOR EACH ROW EXECUTE FUNCTION fr3_preview.immutable_record()', tab);
+        END IF;
+    END LOOP;
+END $$;
+REVOKE ALL ON fr3_preview.strict_preparation_files,fr3_preview.strict_prepared_fixtures FROM PUBLIC,fyp_fr3_preview_app;
+GRANT SELECT,INSERT ON fr3_preview.strict_preparation_files,fr3_preview.strict_prepared_fixtures TO fyp_fr3_preview_app;
+
 -- Additive FR31 migration: existing explicit independent 3003 database only.
 CREATE TABLE IF NOT EXISTS fr3_preview.final_results (
     result_id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
@@ -134,4 +168,32 @@ DO $$ BEGIN
 END $$;
 REVOKE ALL ON fr3_preview.saved_shap_results FROM PUBLIC,fyp_fr3_preview_app;
 GRANT SELECT,INSERT ON fr3_preview.saved_shap_results TO fyp_fr3_preview_app;
+
+-- Immutable authenticated season collections. Times, identities and source joins are
+-- checked again by the application when a new service restores the archive.
+CREATE TABLE IF NOT EXISTS fr3_preview.strict_season_archives (
+    acceptance_order bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    season_id integer NOT NULL CHECK (season_id>0),
+    archive_sha256 text NOT NULL CHECK (archive_sha256 ~ '^[a-f0-9]{64}$'),
+    package_sha256 text NOT NULL CHECK (package_sha256 ~ '^[a-f0-9]{64}$'),
+    package bytea NOT NULL CHECK (octet_length(package) BETWEEN 1 AND 8388608),
+    observed_at timestamptz NOT NULL,
+    completed_matches integer NOT NULL CHECK (completed_matches BETWEEN 1 AND 380),
+    accepted_at timestamptz NOT NULL DEFAULT clock_timestamp(),
+    UNIQUE (season_id,archive_sha256),
+    CHECK (observed_at <= accepted_at)
+);
+CREATE INDEX IF NOT EXISTS strict_season_archives_latest
+    ON fr3_preview.strict_season_archives(season_id,acceptance_order DESC);
+DO $$ BEGIN
+    IF NOT EXISTS(SELECT 1 FROM pg_trigger WHERE tgrelid='fr3_preview.strict_season_archives'::regclass
+                  AND tgname='strict_season_archives_immutable') THEN
+        CREATE TRIGGER strict_season_archives_immutable BEFORE UPDATE OR DELETE ON fr3_preview.strict_season_archives
+            FOR EACH ROW EXECUTE FUNCTION fr3_preview.immutable_record();
+    END IF;
+END $$;
+REVOKE ALL ON fr3_preview.strict_season_archives FROM PUBLIC,fyp_fr3_preview_app;
+GRANT SELECT ON fr3_preview.strict_season_archives TO fyp_fr3_preview_app;
+GRANT INSERT(season_id,archive_sha256,package_sha256,package,observed_at,completed_matches)
+    ON fr3_preview.strict_season_archives TO fyp_fr3_preview_app;
 COMMIT;

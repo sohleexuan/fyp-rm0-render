@@ -2,7 +2,7 @@
 from contextlib import closing
 import csv
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import datetime, timedelta
 import hashlib
 import io
 import json
@@ -81,7 +81,7 @@ class ArchivedScoreSource:
         return ArchivedScoreEvidence(cutoff, tuple(matches), 2)
 
     @staticmethod
-    def select_matches(fixture, cutoff, receipts, bodies):
+    def select_matches(fixture, cutoff, receipts, bodies, *, eligibility_as_of=None):
         info = _fixture_info(fixture)
         year = int(info['season_label'][:4])
         payload = bodies[INITIAL_API]
@@ -97,7 +97,8 @@ class ArchivedScoreSource:
             _utc(api['request_started_at_utc']), year,
         )
         _require(view.summary.state == 'available', 'STRICT_SCORE_ARCHIVE_INVALID')
-        limit = min(cutoff.date(), fixture.kickoff_at_utc.date())
+        date_limit = cutoff.date() if eligibility_as_of is None else _utc(eligibility_as_of).date() + timedelta(days=1)
+        limit = min(date_limit, fixture.kickoff_at_utc.date())
         target_pair = (fixture.home_team.canonical_team_id, fixture.away_team.canonical_team_id)
         csv_rows = _csv_rows(bodies[INITIAL_CSV], aliases, year, limit)
         raw_matches = {row['id']: row for row in payload['matches']}

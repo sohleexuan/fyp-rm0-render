@@ -62,10 +62,10 @@ Set `FYP_STRICT_FORECAST_OFFLINE_SCHEDULE=1` for local replay of the
 authenticated schedule without provider refresh. The original response
 receipt supplies the retrieval time. Each view reports its own time.
 
-There is no new migration for strict forecast storage or SHAP retention.
-The existing `cloud_src/init.sql` provisions `fr3_preview.records` and
-`fr3_preview.saved_shap_results`. A fresh database in the default schedule
-mode also uses `source_archive.sql` and `accepted_schedule.sql`.
+The database owner runs `cloud_src/init.sql` to provision the saved predictions,
+SHAP results, signed season archives, fixture preparation receipts and viewing
+grants. A fresh database in the default schedule mode also uses
+`source_archive.sql` and `accepted_schedule.sql`.
 Keep all evidence, private keys, database files and local credentials outside
 the deployment source tree.
 
@@ -115,10 +115,63 @@ are absent.
 For native Windows acceptance, keep the writable state path short enough for
 the archive's nested filenames and digest subdirectory.
 
-This restore needs no new database migration. Keep the existing Render
-database, administrator and provider settings. Leave
-`FYP_STRICT_FORECAST_OFFLINE_SCHEDULE` unset on Render so the homepage
-and administrator refresh keep using the accepted schedule store.
+### Update results on Render Free with an existing Neon database
+
+Run `cloud_src/init.sql` once as the owner of the existing Neon database
+before deploying this revision. It adds `fr3_preview.strict_season_archives`,
+`strict_prepared_fixtures`, `strict_preparation_files` and
+`general_view_admissions` in place. Existing prediction IDs, documents,
+SHAP results and history remain readable. The application continues to use
+its existing restricted database role and direct TLS connection.
+
+Deploy the application code to the existing Render service with the same
+forecast bundle, digest and collector trust files. Leave
+`FYP_STRICT_FORECAST_OFFLINE_SCHEDULE` unset. The runtime directory holds
+disposable caches. PostgreSQL retains accepted ZIP bytes and the exact
+inputs approved for each fixture. A fresh instance restores them on demand.
+
+To import an existing authenticated collection, run:
+
+```sh
+python cloud_src/pack_strict_collection.py <collection-directory> <output.zip>
+```
+
+In the administrator dashboard, open **Signed season collection**, select
+the ZIP, then choose **Import signed collection**. Check the returned
+completed-match count, SHA-256 and **PostgreSQL** source. Repeating an
+accepted import returns its existing receipt. The collector public key
+already trusted by the release must verify all four captured sources.
+
+### Prepare another scheduled fixture
+
+In Upcoming matches, select the fixture and choose **Check prediction
+preparation**. If the selected fixture lacks a binding, the signed-in
+administrator can choose **Prepare strict forecast inputs**. The server
+uses its schedule, archived receipts and local accepted-schedule ledger
+to build that fixture's inputs. It publishes the receipt after the 13
+checks pass. The preparation panel shows its cutoff and the number of
+matches selected. An ordinary check or saved-record read performs no
+preparation. Restarts reuse the receipt for the same bundle, accepted season
+archive and fixture revision. A later season archive can support a new
+preparation while each saved prediction retains its original cutoff and
+snapshot. `FYP_STRICT_PREPARED_DIRECTORY` optionally sets a cache location.
+The worker still executes one job at a time. With this flow
+enabled, each match has its own two-attempt execution limit.
+
+On local Windows, later matches in the same season can use signed collections
+from `FYP_STRICT_COLLECTION_DIRECTORY`. The default location is
+`strict-collections` beside the PostgreSQL data directory. If the available
+receipts no longer cover the cutoff or fixture revision, the administrator's
+Prepare action can use the locally enrolled collector and its provider
+credentials to acquire the missing evidence. The saved preparation retains
+the inputs used for this fixture and cutoff.
+
+To make a saved strict prediction visible to ordinary visitors, open its
+administrator history detail and choose **Allow general viewing**. On an
+existing local database, run `cloud_src/init.sql` as the database owner to
+create `fr3_preview.general_view_admissions`. The grant binds the record ID
+to the saved document digest. Visitors then open **Saved predictions** to
+read the stored outputs.
 
 ## FR31 final-result association
 

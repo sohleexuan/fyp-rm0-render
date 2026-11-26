@@ -1,5 +1,5 @@
 import {useCallback,useEffect,useRef,useState} from 'react';
-import {getDevelopmentHistory,getDevelopmentRecord,linkDevelopmentResult} from '../api/development-history';
+import {allowGeneralViewing,getDevelopmentHistory,getDevelopmentRecord,linkDevelopmentResult} from '../api/development-history';
 import type {HistoryFilters,HistoryList,HistoryOptions,SavedRecord} from '../api/development-history';
 import {useProtectedPreviewSession} from '../hooks/useProtectedPreviewSession';
 import {PreviewOutput} from '../components/PreviewOutput';
@@ -17,6 +17,37 @@ type HistoryQuery=HistoryFilters&{page:number};
 function positive(value:string|null){const n=Number(value);return Number.isSafeInteger(n)&&n>0?n:null;}
 function locationQuery():HistoryQuery{const p=new URLSearchParams(location.search);return {page:Math.min(positive(p.get('page'))??1,100000),match_id:positive(p.get('match_id')),team_id:positive(p.get('team_id'))};}
 function historyUrl(query:HistoryQuery,id:string|null){const p=new URLSearchParams({view:'development-history'});if(query.match_id)p.set('match_id',String(query.match_id));if(query.team_id)p.set('team_id',String(query.team_id));if(query.page>1)p.set('page',String(query.page));if(id)p.set('record',id);return `?${p}`;}
+
+function GeneralViewing({record}:{record:SavedRecord}){
+  const [visible,setVisible]=useState(record.general_viewing===true);
+  const [busy,setBusy]=useState(false);
+  const [message,setMessage]=useState('');
+  const pending=useRef<AbortController|null>(null);
+  useEffect(()=>()=>pending.current?.abort(),[]);
+  async function allow(){
+    if(pending.current||visible)return;
+    const request=new AbortController();
+    pending.current=request;
+    setBusy(true);
+    setMessage('');
+    try{
+      await allowGeneralViewing(record,request.signal);
+      if(!request.signal.aborted)setVisible(true);
+    }catch{
+      if(!request.signal.aborted)setMessage('Could not confirm general viewing. Reopen the record to check its status.');
+    }finally{
+      if(!request.signal.aborted)setBusy(false);
+      pending.current=null;
+    }
+  }
+  return <section aria-label="General viewing">
+    {visible?<p role="status">Available in Saved predictions.</p>:<>
+      <p>Allow visitors to read this record in Saved predictions.</p>
+      <button type="button" disabled={busy} onClick={()=>void allow()}>Allow general viewing</button>
+    </>}
+    {message&&<p role="alert">{message}</p>}
+  </section>;
+}
 
 export function DevelopmentHistoryPage(){
   const [query,setQuery]=useState<HistoryQuery>(locationQuery);const {page,match_id,team_id}=query;
@@ -101,6 +132,7 @@ export function DevelopmentHistoryPage(){
     {record&&<article aria-label="Saved development preview details" className="panel" style={{overflowWrap:'anywhere'}}>
       <h3>{record.document.fixture.home_team.name} v {record.document.fixture.away_team.name}</h3>
       <p>Record {record.record_id} · Execution {record.execution_id} · Saved {utcLabel(record.saved_at_utc)}</p>
+      {typeof record.general_viewing==='boolean'&&<GeneralViewing key={record.record_id} record={record}/>}
       <section aria-label="Final result association">
         <h4>Final result association</h4><VerifiedResult status={record.result_status}/>
         <p className="small">Administrator action: check the retained source and link a verified final score. No data refresh or model execution occurs. General-user access is not implemented.</p>

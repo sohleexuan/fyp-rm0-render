@@ -21,7 +21,6 @@ from .saved_shap_binding import (LABELS, TASKS, finite, instant, record_binding,
 PUBLIC_LIMITATIONS = [
     'Saved development preview, not a current forecast or a publishable prediction.',
     'Probabilities and expected goals are model estimates, not guarantees.',
-    'The retained source authenticity, original publication and independent historical coverage remain unverified.',
     'Missing inputs remain missing in the saved snapshot; fitted preprocessing does not establish predictive quality.',
 ]
 EXPLANATION_LIMITATIONS = [
@@ -293,7 +292,7 @@ def public_reason(code):
 
 
 class PublicPredictionService:
-    def __init__(self, *, allowed_records=None, calibration_service=None):
+    def __init__(self, *, allowed_records=None, calibration_service=None, admission_store=None):
         allowed = {} if allowed_records is None else allowed_records
         if type(allowed) is not dict or len(allowed) > 100:
             raise ValueError('PUBLIC_ADMISSION_INVALID')
@@ -305,6 +304,7 @@ class PublicPredictionService:
             if not valid:
                 raise ValueError('PUBLIC_ADMISSION_INVALID')
         self.allowed_records = MappingProxyType(dict(allowed))
+        self.admission_store = admission_store
         if calibration_service is not None:
             from .admin_calibration import CalibrationService
             if type(calibration_service) is not CalibrationService:
@@ -312,14 +312,18 @@ class PublicPredictionService:
         self.calibration_service = calibration_service
 
     def _record(self, record_id, history):
-        # Admission happens before a history/DB read, even for well-formed UUIDs.
         expected = self.allowed_records.get(record_id)
+        if expected is None and self.admission_store is not None:
+            expected = self.admission_store.general_view_admissions(record_id).get(record_id)
         if expected is None:
             raise PublicReadError('PUBLIC_RECORD_NOT_FOUND', 404)
-        record = deepcopy(history.detail(record_id))
+        return self._verified_record(history.detail(record_id), record_id, expected)
+
+    @staticmethod
+    def _verified_record(record, record_id, expected):
         doc = record['document']
         require(record['record_id'] == record_id and record['content_sha256'] == expected and digest(doc) == expected)
-        require(doc['evidence_kind'] == 'selected_model_execution')
+        require(doc['evidence_kind'] in ('selected_model_execution', 'local_strict_prediction'))
         verify_pin(doc['version_association'])
         computed = 0
         for task in TASKS:
@@ -341,6 +345,16 @@ class PublicPredictionService:
         timestamp(record['saved_at_utc'])
         return record
 
+    def allow_general_view(self, record_id, history):
+        if self.admission_store is None:
+            raise PublicReadError('GENERAL_VIEW_ADMISSION_DISABLED', 503)
+        history.guard()
+        record = history.detail(record_id)
+        require(record['document']['evidence_kind'] == 'local_strict_prediction')
+        self._verified_record(record, record_id, record['content_sha256'])
+        self.admission_store.allow_general_view(record_id, record['content_sha256'])
+        return dict(record_id=record_id, content_sha256=record['content_sha256'], general_viewing=True)
+
     @staticmethod
     def _summary(record):
         return dict(record_id=record['record_id'], content_sha256=record['content_sha256'],
@@ -351,13 +365,16 @@ class PublicPredictionService:
     def listing(self, history):
         items, unavailable = [], 0
         # Never enumerate the business history or disclose non-admitted records.
-        for record_id in self.allowed_records:
+        allowed = dict(self.admission_store.general_view_admissions()) if self.admission_store is not None else {}
+        allowed.update(self.allowed_records)
+        for record_id, fingerprint in allowed.items():
             try:
-                items.append(self._summary(self._record(record_id, history)))
+                record = self._verified_record(history.detail(record_id), record_id, fingerprint)
+                items.append(self._summary(record))
             except Exception:
                 unavailable += 1
         items.sort(key=lambda r:(r['saved_at_utc'], r['record_id']), reverse=True)
-        return dict(schema_version='public-predictions-v1', items=items, unavailable_count=unavailable)
+        return dict(schema_version='public-predictions-v1', items=items[:100], unavailable_count=unavailable)
 
     def detail(self, record_id, history):
         record = self._record(record_id, history)
@@ -370,10 +387,16 @@ class PublicPredictionService:
                 model=model_projection(record, task),
                 output=output_projection(item['output'], task) if item['status'] == 'computed' else None)
         data = doc['input']
+        strict_passed = (doc['evidence_kind'] == 'local_strict_prediction'
+                         and doc['local_strict_prediction']['snapshot_checks_passed'] is True)
+        provenance = ('The saved preparation covers the sources and matches available at its recorded cutoff.'
+                      if strict_passed else
+                      'The retained source authenticity, original publication and independent historical coverage remain unverified.')
         return dict(schema_version='public-prediction-v1', **self._summary(record),
+            **({'snapshot_checks_passed': True} if strict_passed else {}),
             input=dict(features=[dict(name=identifier(name), value=value, missing=value is None)
                 for name, value in zip(data['feature_names'], data['feature_values'], strict=True)]),
-            tasks=tasks, limitations=list(PUBLIC_LIMITATIONS),
+            tasks=tasks, limitations=[*PUBLIC_LIMITATIONS, provenance],
             comparison=comparison_projection(record), limitation_context=limitation_projection(record))
 
     def calibration(self, record_id, history):

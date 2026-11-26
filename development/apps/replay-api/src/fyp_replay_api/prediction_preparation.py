@@ -1,4 +1,4 @@
-"""Read-only FR3 orchestration. No inference or storage.
+"""FR3 input inspection and administrator-initiated strict receipt preparation.
 
 The application factory injects the server-owned local history adapter. Other
 callers can inject an evidence reader or retain explicit missing evidence.
@@ -7,12 +7,15 @@ The browser supplies only a provider match ID, never evidence or feature values.
 from dataclasses import dataclass
 from datetime import date, datetime
 from pathlib import Path as FilePath
+import re
 from typing import TYPE_CHECKING, Callable, Literal, Protocol
 
-from fastapi import APIRouter, HTTPException, Path, Request
+from fastapi import APIRouter, Depends, HTTPException, Path, Request
 from fastapi.responses import JSONResponse
 
 from pydantic import Field
+from .admin_auth import require_admin
+from .source_archive import SourceArchiveError
 
 from .upcoming import DTO, MatchConditionChecks, UpcomingFixture, check_match_conditions, schedule_allows_preparation
 from .current_season import CurrentSeasonSummary
@@ -124,6 +127,7 @@ class SourceCheck(PreparationCheck):
 class StrictSnapshotIdentity(DTO):
     information_cutoff_utc: datetime
     feature_snapshot_sha256: str = Field(pattern=r'^[0-9a-f]{64}$')
+    history_match_count: int = Field(ge=0)
     home_form_ppg_5: float | None = Field(default=None, ge=0, le=3)
     away_form_ppg_5: float | None = Field(default=None, ge=0, le=3)
 
@@ -150,6 +154,7 @@ class PreparationResponse(DTO):
     prediction_reason: Literal['PREDICTION_DISPATCH_DISABLED'] = 'PREDICTION_DISPATCH_DISABLED'
     inference_boundary: Literal['disabled'] = 'disabled'
     prepared_input: PreparedInput | None = None
+    can_prepare_strict_inputs: bool = False
 
 
 def check(status, reason):
@@ -192,6 +197,34 @@ class PreparationService:
     def inspect(self, match_id,*,include_prepared_input=False):
         response, _ = self.inspect_with_evidence(match_id, include_prepared_input=include_prepared_input)
         return response
+
+    def prepare(self, match_id):
+        from .strict_history import StrictFixtureSource, StrictHistoryReader
+
+        store = getattr(self.evidence_reader, 'prepared_store', None)
+        if store is None:
+            raise SourceArchiveError('STRICT_PREPARATION_NOT_CONFIGURED')
+        before = self.inspect(match_id)
+        if not self.needs_preparation(before):
+            return before
+
+        def validate(selection):
+            reader = StrictHistoryReader(self.upcoming.clock, StrictFixtureSource({match_id: selection}))
+            inspector = PreparationService(self.upcoming, reader, model_check=self.model_check,
+                                           strict_schedule=True)
+            result = inspector.inspect(match_id)
+            if (result.fixture is None or result.fixture.model_dump(exclude={'condition_checks'})
+                    != before.fixture.model_dump(exclude={'condition_checks'})):
+                raise SourceArchiveError('FIXTURE_IDENTITY_CHANGED')
+            return result
+
+        return store.prepare(before.fixture, validate)
+
+    @staticmethod
+    def needs_preparation(response):
+        return bool(response.match_conditions and response.match_conditions.all_passed
+                    and response.checks['schedule'].status == 'passed'
+                    and response.checks['snapshot'].reason_code == 'STRICT_HISTORY_EVIDENCE_MISSING')
 
     def inspect_with_evidence(self, match_id, *, include_prepared_input=False):
         """Return the checked declaration to trusted callers in the same process."""
@@ -305,6 +338,7 @@ class PreparationService:
             identity = StrictSnapshotIdentity(
                 information_cutoff_utc=snapshot.information_cutoff_utc,
                 feature_snapshot_sha256=evidence.declaration.feature_snapshot_sha256,
+                history_match_count=sum(ref.group == 'result' for ref in snapshot.selected_revisions),
                 home_form_ppg_5=features.get('home_form_ppg_5'),
                 away_form_ppg_5=features.get('away_form_ppg_5'),
             )
@@ -385,6 +419,7 @@ class PreparationService:
 
 
 router = APIRouter(prefix='/api/v1/upcoming-fixtures')
+strict_admin_router = APIRouter(prefix='/api/v1/upcoming-fixtures')
 
 
 @router.get('/{provider_match_id}/preparation', response_model=PreparationResponse)
@@ -400,13 +435,31 @@ async def prediction_preparation(request: Request,
     try:
         service=request.app.state.preparation_service
         include=False
-        if service.prepared_input_enabled:
-            from .admin_auth import require_admin
+        has_store = getattr(getattr(service, 'evidence_reader', None), 'prepared_store', None) is not None
+        if service.prepared_input_enabled or has_store:
             try:require_admin(request);include=True
             except HTTPException as error:
                 if error.status_code not in (401,403):raise
         # Public summary access is unchanged; only an explicit local mode and an
         # administrator session can receive the additional candidate projection.
-        return await run_in_threadpool(service.inspect,provider_match_id,include_prepared_input=include)
+        response = await run_in_threadpool(service.inspect,provider_match_id,include_prepared_input=include)
+        response.can_prepare_strict_inputs = include and has_store and service.needs_preparation(response)
+        return response
     except Exception:
         return JSONResponse({'error': 'PREPARATION_SERVICE_UNAVAILABLE'}, status_code=503)
+
+
+@strict_admin_router.post('/{provider_match_id}/preparation', response_model=PreparationResponse,
+             dependencies=[Depends(require_admin)])
+async def prepare_strict_forecast(request: Request,
+        provider_match_id: int = Path(gt=0, le=9_007_199_254_740_991)):
+    from starlette.concurrency import run_in_threadpool
+    from .development_preview import empty_body
+    await empty_body(request)
+    try:
+        return await run_in_threadpool(request.app.state.preparation_service.prepare, provider_match_id)
+    except SourceArchiveError as error:
+        code = error.code
+        if not isinstance(code, str) or re.fullmatch(r'[A-Z][A-Z0-9_]{0,79}', code) is None:
+            code = 'STRICT_PREPARATION_FAILED'
+        return JSONResponse({'error': code}, status_code=409)
