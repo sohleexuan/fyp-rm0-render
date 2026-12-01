@@ -120,7 +120,7 @@ def rankings(d, group, field):
                     id=x.get("canonical_id", x["id"]),
                     name=x["name"],
                     clubs=x.get("clubs", []),
-                    value=float(value),
+                    value=float(value) if complete else None,
                     covered=observed,
                     games=games,
                     complete=complete,

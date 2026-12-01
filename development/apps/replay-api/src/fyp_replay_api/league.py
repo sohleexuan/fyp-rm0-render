@@ -2,6 +2,7 @@
 
 from collections import deque
 from datetime import datetime, timezone
+from functools import lru_cache
 from threading import Lock
 from urllib.parse import urlencode, quote
 from urllib.request import Request, build_opener
@@ -84,10 +85,20 @@ def clubs(d):
 
 
 @router.get("/seasons")
+@lru_cache(maxsize=1)
 def catalog():
     return dict(
         seasons=seasons(),
-        metrics={g: [dict(name=n, key=f) for n, f, _, _ in v] for g, v in CAT.items()},
+        metrics={
+            group: [
+                dict(name=name, key=field, seasons=[
+                    year for year in seasons()
+                    if any(row["rank"] is not None for row in rankings(snapshot(year), group, field)["rows"])
+                ])
+                for name, field, _, _ in metrics
+            ]
+            for group, metrics in CAT.items()
+        },
     )
 
 

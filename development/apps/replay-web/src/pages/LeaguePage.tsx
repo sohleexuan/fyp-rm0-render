@@ -7,13 +7,13 @@ import { MatchPrediction } from '../components/MatchPrediction'
 import './league.css'
 const tabs = ['Standings', 'Matches', 'Player statistics', 'Team stats'] as const
 type Tab = (typeof tabs)[number]
-type Metric = { name: string; key: string }
+type Metric = { name: string; key: string; seasons: number[] }
 type Club = (id: number) => void
 type Row = {
   id: number | string
   name: string
   clubs: number[]
-  value: number
+  value: number | null
   rank: number | null
   covered: number
   games: number
@@ -122,7 +122,7 @@ function Leaders({
           Metric
           <select aria-label="Metric" value={field} onChange={(e) => setField(e.target.value)}>
             {metrics.map((m) => (
-              <option key={m.key} value={m.key}>
+              <option key={m.key} value={m.key} disabled={!m.seasons.includes(year)}>
                 {m.name}
               </option>
             ))}
@@ -130,7 +130,7 @@ function Leaders({
         </label>
         <div className="desktop-metrics">
           {metrics.map((m) => (
-            <button key={m.key} aria-pressed={field === m.key} onClick={() => setField(m.key)}>
+            <button key={m.key} disabled={!m.seasons.includes(year)} aria-pressed={field === m.key} onClick={() => setField(m.key)}>
               {m.name}
             </button>
           ))}
@@ -188,7 +188,7 @@ function Leaders({
                               ))}
                             </td>
                           )}
-                          <td>{Number(r.value.toFixed(2))}</td>
+                          <td>{r.value === null ? '—' : Number(r.value.toFixed(2))}</td>
                           <td>
                             {data.total
                               ? 'Season total'

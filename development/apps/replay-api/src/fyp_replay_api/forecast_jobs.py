@@ -12,7 +12,7 @@ from .upcoming import timestamp, schedule_allows_preparation
 router = APIRouter(
     prefix="/api/v1/admin/forecast-jobs", dependencies=[Depends(require_admin)]
 )
-log = logging.getLogger(__name__)
+log = logging.getLogger("uvicorn.error")
 
 
 def job_id(f):
@@ -64,6 +64,12 @@ class ForecastJobs:
 
     def record(self, f, state, reason=None):
         with self.lock:
+            previous = self.items.get(f.provider_match_id)
+            if not previous or (previous["kickoff"], previous["state"], previous["reason"]) != (
+                f.kickoff_at_utc.isoformat(), state, reason
+            ):
+                log.info("Scheduled EPL match %s kickoff=%s state=%s reason=%s",
+                         f.provider_match_id, f.kickoff_at_utc.isoformat(), state, reason)
             self.items[f.provider_match_id] = dict(
                 id=f.provider_match_id,
                 fixture=f.home_team.name + " v " + f.away_team.name,

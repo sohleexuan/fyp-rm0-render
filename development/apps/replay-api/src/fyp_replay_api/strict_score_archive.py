@@ -110,6 +110,7 @@ class ArchivedScoreSource:
                     or provider_id == fixture.provider_match_id):
                 continue
             key = (row['match_date'], *pair)
+            _require(key in csv_rows, f'MISSING_RESULTS_CSV_MATCH_{provider_id}')
             partner = csv_rows[key]
             _require(key not in used_csv and partner['score'] == (row['home_goals'], row['away_goals']),
                      'SOURCE_RESULT_MISMATCH')

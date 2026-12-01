@@ -201,7 +201,7 @@ def test_normal_preview_save_retains_sources_across_real_service_restarts(pg_dat
     assert first == second == record and first['content_sha256'] == original_hash
     assert first['document']['source_archive']['content_sha256'] == binding['content_sha256']
     assert runner.calls == provider.request_count == 1
-    proof_directory = ROOT.parents[2].parent / 'fyp/reports/deployment-source-archive-20261114'
+    proof_directory = Path(os.environ.get('FYP_TEST_POSTGRES_ROOT', tmp_path))
     proof_directory.mkdir(parents=True, exist_ok=True)
     proof = dict(status='passed', checked_at_utc=datetime.now(timezone.utc).isoformat(),
         simulated_service_clock_utc=now().isoformat(),
