@@ -3,7 +3,7 @@
 import argparse, csv, io, json, re, sys, unicodedata
 from pathlib import Path
 from datetime import datetime, timezone
-from collections import defaultdict
+from collections import Counter, defaultdict
 from urllib.parse import quote
 from urllib.request import urlopen
 from concurrent.futures import ThreadPoolExecutor
@@ -102,7 +102,7 @@ def build(year, last, rev, local, cache):
         tid = codes[integer(r["team_code"])]
         name = (r["first_name"] + " " + r["second_name"]).strip()
         players[pid] = dict(
-            id="fpl:" + pid,
+            id="pl:" + r["player_code"] if r["player_code"] else f"fpl:{year}:{pid}",
             name=name,
             clubs=[tid],
             games=0,
@@ -246,13 +246,17 @@ def build(year, last, rev, local, cache):
             hits = set().union(*(aliases[(c, norm(p["name"]))] for c in p["clubs"]))
             if len(hits) == 1:
                 pid = next(iter(hits))
-                p["fpl_id"] = "fpl:" + pid
+                p["canonical_id"] = players[pid]["id"]
                 if complete:
                     target = players[pid]
                     if target["games"] == p["games"]:
                         target["minutes_verified"] = True
                     target["games"] = max(target["games"], p["games"])
                     target["clubs"] = list(dict.fromkeys(target["clubs"] + p["clubs"]))
+        mappings = Counter(p.get("canonical_id") for p in esplayers.values())
+        for p in esplayers.values():
+            if p.get("canonical_id") and mappings[p["canonical_id"]] > 1:
+                p.pop("canonical_id")
     if not re.fullmatch(r"[0-9a-f]{40}", rev):
         raise ValueError("Expected a pinned source revision")
     with urlopen(

@@ -253,8 +253,20 @@ def person(d, tid, source, pid, name, number, pos):
         for p in d["players"]
         if tid in p["clubs"] and norm(p["name"]) == norm(name)
     ]
+    source_id = source + ":" + str(pid)
+    if source == "espn":
+        bound = next(
+            (
+                p.get("canonical_id")
+                for p in d.get("espn_players", [])
+                if p["id"] == source_id and tid in p["clubs"]
+            ),
+            None,
+        )
+        if bound:
+            hits = [bound]
     return dict(
-        id=hits[0] if len(hits) == 1 else source + ":" + str(pid),
+        id=hits[0] if len(hits) == 1 else source_id,
         name=name,
         number=number,
         position=pos,

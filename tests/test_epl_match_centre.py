@@ -82,6 +82,13 @@ def test_snapshot_catalog():
         ) == len(d["matches"])
         assert len(d["matches"]) == 380 if y == 2025 else len(d["matches"]) >= 114
     d = snapshot(2026)
+    ids = {
+        next(p["id"] for p in snapshot(y)["players"] if p["name"] == "Pascal Groß")
+        for y in (2025, 2026)
+    }
+    assert len(ids) == 1
+    assists = rankings(d, "players", "assists")["rows"]
+    assert len({p["id"] for p in assists}) == len(assists)
     assert not rankings(d, "teams", "penalties_awarded")["rows"]
     assert any(r["rank"] == 1 for r in rankings(d, "players", "assists")["rows"])
 

@@ -117,7 +117,7 @@ def rankings(d, group, field):
                 x["name"],
                 str(x["id"]),
                 dict(
-                    id=x["id"],
+                    id=x.get("canonical_id", x["id"]),
                     name=x["name"],
                     clubs=x.get("clubs", []),
                     value=float(value),
