@@ -3,7 +3,7 @@ import { resolve } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { render, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import App from '../App';
+import { UpcomingPage } from '../pages/UpcomingPage';
 import {
   CAPTURE_LABELS, FRESHNESS_LABELS, MODEL_TASK_LABELS, parsePreparation, PREPARATION_REASONS, SOURCE_LABELS,
 } from '../api/prediction-preparation';
@@ -69,7 +69,7 @@ describe.skipIf(!responseDirectory)('model compatibility through the normal prep
     const body = responseCase(name);
     const fetch = transport(body);
     const user = userEvent.setup();
-    render(<App/>);
+    render(<UpcomingPage adminTools/>);
     await user.click(await screen.findByTestId(`upcoming-${body.provider_match_id}`));
     const region = screen.getByRole('region', {name: 'Prediction preparation'});
     await user.click(within(region).getByRole('button', {name: 'Check prediction preparation'}));
@@ -139,7 +139,7 @@ describe.skipIf(!authDirectory)('source authentication through the preparation p
     const body = responseCase(name, authDirectory);
     const fetch = transport(body);
     const user = userEvent.setup();
-    render(<App/>);
+    render(<UpcomingPage adminTools/>);
     await user.click(await screen.findByTestId('upcoming-560643'));
     await user.click(screen.getByRole('button', {name:'Check prediction preparation'}));
     const region = await screen.findByRole('region', {name:'Source authentication evidence'});
@@ -176,7 +176,7 @@ describe.skipIf(!freshnessDirectory)('input freshness through the preparation pa
       const body = responseCase(`freshness-${name}`, freshnessDirectory);
       const fetch = transport(body);
       const user = userEvent.setup();
-      render(<App/>);
+      render(<UpcomingPage adminTools/>);
       await user.click(await screen.findByTestId('upcoming-560643'));
       await user.click(screen.getByRole('button', {name: 'Check prediction preparation'}));
       const region = await screen.findByRole('region', {name: 'Input freshness'});

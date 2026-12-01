@@ -143,7 +143,14 @@ class PreviewStore:
 
     def detail(self,record_id):return self._one('record_id',record_id)
 
-    def general_view_admissions(self, record_id=None):
+    def fixture_pinned_ids(self, match_id, kickoff, record_ids):
+        with self.database.connect() as con:
+            rows = con.execute("""SELECT record_id FROM fr3_preview.records
+                WHERE provider_match_id=%s AND kickoff_at=%s AND record_id=ANY(%s::uuid[])""",
+                (match_id, kickoff, list(record_ids)))
+            return [str(row[0]) for row in rows]
+
+    def general_view_admissions(self, record_id=None, *, match_id=None):
         """Read explicit display decisions without enumerating prediction history."""
         with self.database.connect() as connection:
             connection.execute('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY')
@@ -153,6 +160,9 @@ class PreviewStore:
             query = 'SELECT record_id,content_sha256 FROM fr3_preview.general_view_admissions'
             if record_id is not None:
                 rows = connection.execute(query + ' WHERE record_id=%s', (record_id,))
+            elif match_id is not None:
+                rows = connection.execute("""SELECT a.record_id,a.content_sha256 FROM fr3_preview.general_view_admissions a
+                    JOIN fr3_preview.records r ON r.record_id=a.record_id WHERE r.provider_match_id=%s""", (match_id,))
             else:
                 rows = connection.execute(query + ' ORDER BY admitted_at DESC,record_id DESC LIMIT 100')
             return {str(rid): fingerprint for rid, fingerprint in rows}

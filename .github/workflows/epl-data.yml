@@ -1,0 +1,46 @@
+name: Refresh Premier League data
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: '17 */6 * * *'
+jobs:
+  check-service:
+    runs-on: ubuntu-latest
+    if: ${{ vars.EPL_SERVICE_URL != '' }}
+    permissions: {}
+    steps:
+      - env:
+          SERVICE: ${{ vars.EPL_SERVICE_URL }}
+        run: curl --fail --silent --show-error --retry 2 --retry-all-errors --max-time 100 "${SERVICE%/}/api/v1/upcoming-fixtures" | jq -e '.source == "football-data.org"'
+  statistics:
+    runs-on: ubuntu-latest
+    if: ${{ vars.EPL_STATS_BRANCH != '' }}
+    permissions:
+      contents: write
+    concurrency:
+      group: premier-league-data-update
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ vars.EPL_STATS_BRANCH }}
+      - uses: actions/cache@v4
+        with:
+          path: .epl-reports
+          key: epl-reports-${{ github.run_id }}
+          restore-keys: epl-reports-
+      - name: Build from a pinned revision
+        env:
+          BRANCH: ${{ vars.EPL_STATS_BRANCH }}
+        run: |
+          set -euo pipefail
+          revision=$(curl -fsSL --retry 2 https://api.github.com/repos/olbauday/FPL-Core-Insights/commits/main | jq -er .sha)
+          curl -fsSL --retry 2 https://fantasy.premierleague.com/api/fixtures/ > /tmp/epl-fixtures.json
+          year=$(jq -er '[.[]|select(.finished==true)|.kickoff_time]|min|select(.!=null)|.[0:4]' /tmp/epl-fixtures.json)
+          week=$(jq -er '[.[]|select(.finished==true and .event!=null)|.event]|max' /tmp/epl-fixtures.json)
+          file="development/apps/replay-api/src/fyp_replay_api/league_data/$year.json"
+          if [ -f "$file" ] && [ "$(jq -r .revision "$file")" = "$revision" ]; then exit 0; fi
+          python3 tools/sync_league_stats.py "$year" --revision "$revision" --through-week "$week" --match-reports .epl-reports
+          git add -- "$file"
+          git -c user.email='41898282+github-actions[bot]@users.noreply.github.com' -c user.name='github-actions[bot]' commit -m "Update Premier League statistics for $year"
+          git push origin "HEAD:refs/heads/$BRANCH"

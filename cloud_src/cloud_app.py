@@ -509,6 +509,13 @@ def create_app():
         from fyp_replay_api.admin_strict_import import router as strict_import_router
         app.include_router(strict_import_router)
 
+    from fyp_replay_api.league import router as league_router
+    from fyp_replay_api.forecast_jobs import ForecastJobs, router as jobs_router
+    app.include_router(league_router)
+    app.include_router(jobs_router)
+    app.state.forecast_jobs = ForecastJobs(preview,preparation,history,app.state.public_predictions,
+        enabled=strict is not None and not local_isolated and os.getenv(
+            'FYP_AUTO_FORECAST','1' if os.getenv('RENDER_EXTERNAL_URL') else '0')=='1')
     replay = synthetic_replay_app()
     admin_lifespan = app.router.lifespan_context
 
@@ -516,9 +523,11 @@ def create_app():
     async def lifespan(application):
         async with admin_lifespan(application):
             async with replay.router.lifespan_context(replay):
+                application.state.forecast_jobs.start()
                 try:
                     yield
                 finally:
+                    await run_in_threadpool(application.state.forecast_jobs.close)
                     await run_in_threadpool(preview.close)
                     await run_in_threadpool(saved_shap.close)
 

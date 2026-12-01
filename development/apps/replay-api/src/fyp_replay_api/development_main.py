@@ -88,6 +88,11 @@ def create_app(settings=None, *, enabled=None, results=None, anchor=None,
     app.state.saved_shap=saved_shap_service if saved_shap_service is not None else SavedShapService()
     app.state.public_predictions=public_predictions_service if public_predictions_service is not None else PublicPredictionService()
     app.state.public_forecasts=public_forecast_service if public_forecast_service is not None else PublicForecastService()
+    from .league import router as league_router
+    from .forecast_jobs import ForecastJobs, router as jobs_router
+    app.include_router(league_router)
+    app.include_router(jobs_router)
+    app.state.forecast_jobs=ForecastJobs(service,preparation,app.state.development_history,app.state.public_predictions,enabled=False)
     parent_lifespan=app.router.lifespan_context
     @asynccontextmanager
     async def lifespan(_app):

@@ -376,8 +376,39 @@ class PublicPredictionService:
         items.sort(key=lambda r:(r['saved_at_utc'], r['record_id']), reverse=True)
         return dict(schema_version='public-predictions-v1', items=items[:100], unavailable_count=unavailable)
 
+    def for_fixture(self, mid, kickoff, history):
+        candidates = dict(self.allowed_records)
+        if self.admission_store is not None:
+            if candidates:
+                candidates = {i: candidates[i] for i in self.admission_store.fixture_pinned_ids(mid, kickoff, candidates)}
+            candidates = {**self.admission_store.general_view_admissions(match_id=mid), **candidates}
+        latest = None
+        failed = False
+        for rid, fingerprint in candidates.items():
+            try:
+                record = history.detail(rid)
+                f = record['document']['fixture']
+                if (record['provider_match_id'] != mid or f['provider_match_id'] != mid or
+                        f.get('competition_code') != 'PL' or instant(f['kickoff_at_utc']) != kickoff):
+                    continue
+                record = self._verified_record(record, rid, fingerprint)
+                saved = instant(record['saved_at_utc'])
+                generated = instant(record['document']['preview']['completed_at_utc'])
+                order = (saved, generated, rid)
+                if generated <= saved < kickoff and (latest is None or order > latest[0]):
+                    latest = (order, record)
+            except Exception:
+                failed = True
+        if latest is not None:
+            return self._project(latest[1])
+        if failed:
+            raise PublicReadError()
+        return None
+
     def detail(self, record_id, history):
-        record = self._record(record_id, history)
+        return self._project(self._record(record_id, history))
+
+    def _project(self, record):
         doc = record['document']
         tasks = {}
         for task in TASKS:
@@ -485,6 +516,18 @@ def listing(request: Request):
     if request.query_params:
         return JSONResponse({'error':'INVALID_PUBLIC_QUERY'}, status_code=400)
     return respond(lambda:request.app.state.public_predictions.listing(request.app.state.development_history))
+
+
+@router.get('/by-fixture/{match_id}')
+def record_for_fixture(request: Request, match_id: int, kickoff: str):
+    try:
+        when = instant(kickoff)
+        if when.utcoffset() is None or match_id < 1:
+            raise ValueError()
+    except (ValueError, TypeError, AttributeError):
+        return JSONResponse({'error':'INVALID_FIXTURE'}, status_code=400)
+    return respond(lambda: request.app.state.public_predictions.for_fixture(
+        match_id, when, request.app.state.development_history))
 
 
 @router.get('/{record_id}')

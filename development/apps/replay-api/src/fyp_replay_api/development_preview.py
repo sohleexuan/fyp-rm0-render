@@ -253,7 +253,18 @@ class PreviewService:
             with self._lock:
                 if self.active is job:self.active=None
 
-    def generate(self, match_id):
+    def wait_for_scheduled(self, execution_id):
+        with self._lock:
+            future=self.executions.get(execution_id,{}).get('scheduled_future')
+        if future is not None:future.result()
+
+    def retry_scheduled(self, match_id, execution_id):
+        with self._lock:
+            job=self.jobs.get(match_id)
+            if job and job['execution_id']==execution_id and job['state']=='failed' and self.active is not job:
+                self.jobs.pop(match_id)
+
+    def generate(self, match_id, *, scheduled_execution_id=None):
         discard=False
         try:
           with self._lock:
@@ -307,7 +318,7 @@ class PreviewService:
             self.runs += 1
             if getattr(self, 'fixture_runs', None) is not None:
                 self.fixture_runs[match_id] = self.fixture_runs.get(match_id, 0) + 1
-            job = {'revision':revision, 'state':'running', 'generation':self.generation, 'fixture':fixture.model_dump(mode='json'),'execution_id':str(uuid4())}
+            job = {'revision':revision, 'state':'running', 'generation':self.generation, 'fixture':fixture.model_dump(mode='json'),'execution_id':scheduled_execution_id or str(uuid4())}
             if self.strict_preflight is not None:
                 job['strict'] = True
                 job['admitted_at_utc'] = admitted
@@ -320,6 +331,7 @@ class PreviewService:
                 discard=bool(job.get('prepared'))
                 if not discard and self.active is job:self.active=None
                 return {**self.base(match_id,'failed',job['reason']),'execution_id':job['execution_id'],'input_revision':revision}
+            if scheduled_execution_id is not None:job['scheduled_future']=future
             body={**self.base(match_id, 'running'), 'input_revision':revision, 'fixture':job['fixture'],'execution_id':job['execution_id']}
           future.add_done_callback(lambda completed:self._abandon_unstarted(job) if completed.cancelled() else None)
           return body

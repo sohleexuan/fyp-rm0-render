@@ -2,6 +2,8 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { CONDITION_REASONS, getUpcoming, localKickoff, searchTeams, utcLabel } from '../api/upcoming';
 import type { UpcomingResponse } from '../api/upcoming';
 import { providerFavouriteKey, useFavourites } from '../hooks/useFavourites';
+import { MatchPrediction } from '../components/MatchPrediction';
+import { MatchLineups } from '../components/LeagueTeams';
 import { PredictionPreparation } from '../components/PredictionPreparation';
 import { fixtureSelectionKey } from '../api/prediction-preparation';
 import { DevelopmentPreview } from '../components/DevelopmentPreview';
@@ -17,7 +19,7 @@ const ISSUES: Record<string, string> = {
   PROVIDER_UNAVAILABLE: 'The fixtures provider is unavailable.',
 };
 const CONDITION_LABELS = {passed: 'Passed', blocked: 'Blocked', unknown: 'Unknown'};
-export function UpcomingPage() {
+export function UpcomingPage({adminTools=false,onClub}:{adminTools?:boolean;onClub?:(id:number)=>void}={}) {
   const localReadonlyMode = import.meta.env.VITE_LOCAL_READONLY_MODE === '1';
   const [data, setData] = useState<UpcomingResponse | null>(null);
   const [loading, setLoading] = useState(true); const [failed, setFailed] = useState(false);
@@ -76,7 +78,11 @@ export function UpcomingPage() {
     <section className="workspace" aria-label="Upcoming fixture details">
       {selected && !loading ? <>
         <header className="match-header"><div className="section-label">02 / FIXTURE DETAILS</div><p className="match-date">{selected.competition_name} · {selected.season_label}</p><h2 ref={heading} tabIndex={-1} className="upcoming-detail-heading">{selected.home_team.name}<span className="heading-versus">versus</span>{selected.away_team.name}</h2></header>
-        <div className="panel"><dl className="fixture-details">
+        <p>{selected.kickoff_at_utc ? localKickoff(selected.kickoff_at_utc) : 'Kickoff to be confirmed'}</p>
+        {!adminTools && <><MatchPrediction key={fixtureSelectionKey(selected)} mid={selected.provider_match_id} kickoff={selected.kickoff_at_utc} season={selected.season_label}/>
+          <MatchLineups year={Number(selected.season_label.slice(0,4))} home={selected.home_team.provider_id} away={selected.away_team.provider_id} kickoff={selected.kickoff_at_utc}/>
+          {onClub && <p>{[selected.home_team,selected.away_team].map(team=><button type="button" className="club-link" key={team.provider_id} onClick={()=>onClub(team.provider_id)}>{team.name}</button>)}</p>}</>}
+        {adminTools && <><div className="panel"><dl className="fixture-details">
           <div><dt>Provider status</dt><dd>{selected.status}</dd></div>
           <div><dt>Scheduled kickoff</dt><dd>{selected.kickoff_at_utc ? <><time dateTime={selected.kickoff_at_utc}>{localKickoff(selected.kickoff_at_utc)}</time><br/><span className="small">{utcLabel(selected.kickoff_at_utc)}</span></> : 'No confirmed kickoff time'}</dd></div>
           {selected.provider_utc_date && !selected.kickoff_at_utc && <div><dt>Provider tentative / previous date (not a confirmed kickoff)</dt><dd>{utcLabel(selected.provider_utc_date)}</dd></div>}
@@ -95,13 +101,13 @@ export function UpcomingPage() {
             ['Pre-match status', selected.condition_checks.match_status],
             ['Distinct team mappings', selected.condition_checks.team_mapping],
           ] as const).map(([label, check]) => <div key={label}><dt>{label}</dt><dd><strong>{CONDITION_LABELS[check.status]}</strong> — {CONDITION_REASONS[check.reason_code]}</dd></div>)}</dl>
-          <p className="small">These checks cover only kickoff, match status and team mappings. Feature snapshots, feature freshness, model execution and storage conditions remain unverified. The fixture cache refresh interval does not establish feature validity. Predictions remain unavailable.</p>
+          <p className="small">These checks cover only kickoff, match status and team mappings. Feature snapshots, feature freshness, model execution and storage conditions remain unverified. The fixture cache refresh interval does not establish feature validity.</p>
         </section>
         <PredictionPreparation key={`preparation-${fixtureSelectionKey(selected)}-${preparationVersion}`} fixture={selected} onInspect={()=>setPreviewVersion(v=>v+1)}/>
         {localReadonlyMode ? <section className="panel" aria-label="Read-only prediction scope"><h3>Read-only workspace</h3><p>New predictions and source refresh are disabled here. Open Saved predictions to review the admitted retained forecast.</p></section> : <DevelopmentPreview key={`preview-${fixtureSelectionKey(selected)}-${previewVersion}`} fixture={selected}
-          onInputsChanging={()=>setPreparationVersion(v=>v+1)} onRefreshed={load}/>}
+          onInputsChanging={()=>setPreparationVersion(v=>v+1)} onRefreshed={load}/>}</>}
       </> : <div className="workspace-welcome"><div className="section-label">FIXTURE INFORMATION</div><h2>Select an upcoming match.</h2><p>Search either team, mark favourites, then select a fixture to inspect its schedule and source information.</p>{selectedId !== null && !selected && !loading && <p role="status">The selected fixture is no longer in the returned upcoming window.</p>}</div>}
-      <div className="evidence-notice"><strong>Published predictions unavailable</strong><p>Saved development previews are immutable development records, separate from publishable forecasts. Historical replay remains a separate view of retained content.</p></div>
+
     </section>
   </div>;
 }

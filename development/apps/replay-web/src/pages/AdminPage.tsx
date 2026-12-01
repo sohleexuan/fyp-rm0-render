@@ -7,6 +7,8 @@ import { AdminValidationWarnings } from '../components/AdminValidationWarnings';
 import { AdminModelVersions } from '../components/AdminModelVersions';
 import {AdminCalibration} from '../components/AdminCalibration';
 
+import {UpcomingPage} from './UpcomingPage';
+import {ForecastJobs} from '../components/ForecastJobs';
 const unavailable = 'Authentication service unavailable. Please retry.';
 
 export function AdminPage() {
@@ -89,6 +91,8 @@ export function AdminPage() {
         <p>Signed in as <strong>{identity.username}</strong> · {identity.role}</p>
         <p>Administrator operations are limited to explicitly configured local development tools.</p>
         <button type="button" disabled={busy} onClick={() => { void logout(); }}>{busy ? 'Logging out…' : 'Log out'}</button>
+        <ForecastJobs/><details><summary>Fixture preparation and manual retry</summary><UpcomingPage adminTools/></details>
+        <p><a href="?view=development-history">Development history</a> · <a href="?view=forecast-evaluation">Forecast evaluation</a></p>
         {showSources && <><AdminDataSources onUnauthorized={sessionExpired}/><AdminValidationWarnings onUnauthorized={sessionExpired}/><AdminModelVersions onUnauthorized={sessionExpired}/><AdminCalibration onUnauthorized={sessionExpired}/></>}
       </> : <form onSubmit={event => { void login(event); }}>
         <label htmlFor="admin-username">Username</label>

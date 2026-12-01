@@ -1,0 +1,267 @@
+"""Run eligible pre-match jobs independently of the guest's read request."""
+
+import logging
+from threading import Event, Lock, Thread
+from contextlib import contextmanager
+from datetime import timedelta
+from uuid import uuid5, NAMESPACE_URL
+from fastapi import APIRouter, Depends, HTTPException, Request
+from .admin_auth import require_admin
+from .upcoming import timestamp, schedule_allows_preparation
+
+router = APIRouter(
+    prefix="/api/v1/admin/forecast-jobs", dependencies=[Depends(require_admin)]
+)
+log = logging.getLogger(__name__)
+
+
+def job_id(f):
+    identity = (
+        f.season_id,
+        f.provider_match_id,
+        f.home_team.provider_id,
+        f.away_team.provider_id,
+        int(f.kickoff_at_utc.timestamp() * 1000000),
+    )
+    return str(
+        uuid5(
+            NAMESPACE_URL,
+            "urn:fyp:scheduled-forecast:PL/" + "/".join(map(str, identity)),
+        )
+    )
+
+
+class ForecastJobs:
+    def __init__(self, preview, preparation, history, public, *, enabled):
+        self.preview, self.preparation, self.history, self.public = (
+            preview,
+            preparation,
+            history,
+            public,
+        )
+        self.enabled = enabled
+        self.stop = Event()
+        self.wake = Event()
+        self.lock = Lock()
+        self.thread = None
+        self.items = {}
+        self.retries = set()
+        self.checked = None
+        self.issue = None
+
+    def start(self):
+        if self.enabled:
+            self.thread = Thread(
+                target=self.run, name="epl-forecast-worker", daemon=True
+            )
+            self.thread.start()
+
+    def close(self):
+        self.stop.set()
+        self.wake.set()
+        if self.thread:
+            self.thread.join()
+
+    def record(self, f, state, reason=None):
+        with self.lock:
+            self.items[f.provider_match_id] = dict(
+                id=f.provider_match_id,
+                fixture=f.home_team.name + " v " + f.away_team.name,
+                kickoff=f.kickoff_at_utc.isoformat(),
+                state=state,
+                reason=reason,
+                checked=self.preview.clock().isoformat(),
+            )
+
+    def status(self):
+        with self.lock:
+            return dict(
+                enabled=self.enabled,
+                checked=self.checked,
+                issue=self.issue,
+                items=list(self.items.values()),
+            )
+
+    def retry(self, mid):
+        with self.lock:
+            if not self.enabled or mid not in self.items:
+                raise HTTPException(409, "No scheduled fixture to retry")
+            self.retries.add(mid)
+        self.wake.set()
+
+    @contextmanager
+    def claim(self, mid):
+        with self.history.store.database.connect() as c:
+            yield c.execute(
+                "SELECT pg_try_advisory_xact_lock(%s,%s)", (1162886193, mid)
+            ).fetchone()[0]
+
+    def admit(self, f, eid, r):
+        d = r["document"]
+        p = d["preview"]
+        current, listing, reason = self.preview.resolve(f.provider_match_id)
+        if (
+            r["execution_id"] != eid
+            or r["provider_match_id"] != f.provider_match_id
+            or d["fixture"]["provider_match_id"] != f.provider_match_id
+            or timestamp(d["fixture"]["kickoff_at_utc"]) != f.kickoff_at_utc
+            or d.get("evidence_kind") != "local_strict_prediction"
+            or d.get("local_strict_prediction", {}).get("snapshot_checks_passed")
+            is not True
+            or not all(
+                p["tasks"][k]["status"] == "computed" for k in ("wdl", "ou", "goals")
+            )
+            or not timestamp(p["completed_at_utc"])
+            <= timestamp(r["saved_at_utc"])
+            < f.kickoff_at_utc
+        ):
+            return self.record(f, "review", "SAVED_RECORD_REQUIRES_REVIEW")
+        if (
+            reason
+            or not schedule_allows_preparation(listing, strict=True)
+            or self.preview.clock() >= f.kickoff_at_utc
+            or current.status != "TIMED"
+            or job_id(current) != eid
+        ):
+            return self.record(f, "review", reason or "FIXTURE_CHANGED")
+        self.public.allow_general_view(r["record_id"], self.history)
+        self.record(f, "available")
+
+    def process(self, f, retry=False):
+        mid = f.provider_match_id
+        eid = job_id(f)
+        with self.claim(mid) as acquired:
+            if not acquired:
+                return self.record(f, "running", "ANOTHER_WORKER")
+            if self.public.for_fixture(mid, f.kickoff_at_utc, self.history) is not None:
+                return self.record(f, "available")
+            r = self.history.store.execution(eid)
+            if r:
+                return self.admit(f, eid, r)
+            if retry:
+                self.preview.retry_scheduled(mid, eid)
+            status = self.preview.status(mid)
+            if status.get("execution_id") == eid and status["state"] == "save_failed":
+                self.history.save(mid, eid)
+            else:
+                check = self.preparation.inspect(mid)
+                if (
+                    self.preparation.needs_preparation(check)
+                    and getattr(
+                        self.preparation.evidence_reader, "prepared_store", None
+                    )
+                    is not None
+                ):
+                    check = self.preparation.prepare(mid)
+                if not check.snapshot_checks_passed:
+                    reason = next(
+                        (
+                            v.reason_code
+                            for v in check.checks.values()
+                            if v.status != "passed"
+                        ),
+                        "STRICT_INPUT_CHECKS_INCOMPLETE",
+                    )
+                    return self.record(f, "missing_inputs", reason)
+                result = self.preview.generate(mid, scheduled_execution_id=eid)
+                if result.get("execution_id") != eid:
+                    return self.record(
+                        f, "review", result.get("reason_code") or "OTHER_EXECUTION_HELD"
+                    )
+                if result["state"] == "running":
+                    self.record(f, "running")
+                    self.preview.wait_for_scheduled(eid)
+            r = self.history.store.execution(eid)
+            if not r:
+                return self.record(
+                    f,
+                    "failed",
+                    self.preview.status(mid).get("reason_code") or "NO_SAVED_RECEIPT",
+                )
+            self.admit(f, eid, r)
+
+    def tick(self):
+        now = self.preview.clock()
+
+        def current():
+            listing = self.preview.schedule.fixtures()
+            return listing, [
+                f
+                for f in listing.items
+                if f.competition_code == "PL"
+                and f.status == "TIMED"
+                and f.kickoff_at_utc
+                and now < f.kickoff_at_utc <= now + timedelta(hours=72)
+            ]
+
+        listing, fixtures = current()
+        if (
+            fixtures
+            and listing.state == "stale"
+            and getattr(listing, "schedule_mode", None) != "archive"
+        ):
+            self.preview.refresh(fixtures[0].provider_match_id)
+            listing, fixtures = current()
+        with self.lock:
+            self.checked = now.isoformat()
+            self.issue = getattr(listing, "issue", None)
+            retry, self.retries = self.retries, set()
+            active = {f.provider_match_id for f in fixtures}
+            self.items = {
+                k: v
+                for k, v in self.items.items()
+                if timestamp(v["kickoff"]) >= now - timedelta(days=2)
+            }
+            for k, v in self.items.items():
+                if k not in active and timestamp(v["kickoff"]) > now:
+                    v.update(
+                        state="schedule_changed",
+                        reason="FIXTURE_NO_LONGER_IN_WINDOW",
+                        checked=now.isoformat(),
+                    )
+        for f in fixtures:
+            if self.stop.is_set():
+                break
+            prev = self.items.get(f.provider_match_id)
+            if (
+                prev
+                and prev["kickoff"] == f.kickoff_at_utc.isoformat()
+                and f.provider_match_id not in retry
+                and (
+                    prev["state"] == "available"
+                    or now - timestamp(prev["checked"]) < timedelta(minutes=30)
+                )
+            ):
+                continue
+            try:
+                self.process(f, f.provider_match_id in retry)
+            except Exception as error:
+                self.record(
+                    f, "failed", getattr(error, "code", None) or "FORECAST_JOB_FAILED"
+                )
+                log.warning(
+                    "EPL forecast job failed for %s (%s)",
+                    f.provider_match_id,
+                    type(error).__name__,
+                )
+
+    def run(self):
+        while not self.stop.is_set():
+            try:
+                self.tick()
+            except Exception:
+                with self.lock:
+                    self.issue = "SCHEDULE_CHECK_FAILED"
+            self.wake.wait(300)
+            self.wake.clear()
+
+
+@router.get("")
+def status(request: Request):
+    return request.app.state.forecast_jobs.status()
+
+
+@router.post("/{mid}/retry", status_code=202)
+def retry(mid: int, request: Request):
+    request.app.state.forecast_jobs.retry(mid)
+    return {"state": "queued"}
