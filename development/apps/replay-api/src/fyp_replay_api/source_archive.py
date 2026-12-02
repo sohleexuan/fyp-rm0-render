@@ -32,6 +32,13 @@ class SourceArchiveError(ValueError):
         super().__init__(code)
 
 
+class UnverifiedModelInputs(SourceArchiveError):
+    def __init__(self, fields):
+        self.fields = fields
+        details = ';'.join(f"{field}({','.join(map(str, ids)) or 'missing'})" for field, ids in fields.items())
+        super().__init__('UNVERIFIED_MODEL_INPUTS:' + details)
+
+
 def utc_now():
     return datetime.now(timezone.utc)
 

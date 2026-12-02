@@ -363,12 +363,14 @@ class CompletedArchiveSource:
                                       score_observed, result_ingested)
             result = ResultRevision(1, _utc(legacy['utcDate']).date(), completed,
                                     score.home_goals, score.away_goals, observation)
-            csv_row = csv_rows[score.csv_position - 2]
-            _require(_digest(csv_row) == score.csv_version_sha256, 'COMPLETION_SCORE_VERSION_MISMATCH')
-            measurements = [int(csv_row[name]) if csv_row.get(name) else None
-                            for name in ('HS', 'AS', 'HST', 'AST')]
-            shots = ShotsRevision(1, *measurements, observation)
-            matches.append(HistoricalMatch(score.match_id, fixture.season_label, *canonical, (result,), (shots,)))
+            shot_revisions = ()
+            if score.csv_position is not None:
+                csv_row = csv_rows[score.csv_position - 2]
+                _require(_digest(csv_row) == score.csv_version_sha256, 'COMPLETION_SCORE_VERSION_MISMATCH')
+                measurements = [int(csv_row[name]) if csv_row.get(name) else None
+                                for name in ('HS', 'AS', 'HST', 'AST')]
+                shot_revisions = (ShotsRevision(1, *measurements, observation),)
+            matches.append(HistoricalMatch(score.match_id, fixture.season_label, *canonical, (result,), shot_revisions))
 
         coverage_ingested = _utc(coverage_receipt['ingested_at_utc'])
         _require(coverage_ingested >= max(result_ingested, _utc(gap['ingested_at_utc'])),

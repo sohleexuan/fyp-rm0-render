@@ -70,13 +70,24 @@ def upload(package, authority):
         return dict(http=error.code, package_sha256=digest, error=reason)
 
 
+def collect_role(cycle, role, authority, **kwargs):
+    for attempt in range(3):
+        try:
+            return collector.collect(cycle, role, authority, **kwargs)
+        except collector.RateLimited as error:
+            if attempt == 2 or error.delay > 300:
+                raise
+            print(role, 'HTTP 429; retrying in', error.delay, 'seconds', flush=True)
+            time.sleep(error.delay)
+
+
 def refresh(directory, report):
     authority = collector.authority_dir()
     if not all((authority / n).is_file() for n in ('observer-private.dpapi', 'observer-public.pem')):
         raise ValueError('Existing enrolled collector required')
     cycle = directory / 'cycle'
     for role in ('season_fixtures', 'season_results_csv'):
-        collector.collect(cycle, role, authority)
+        collect_role(cycle, role, authority)
     _, raw = read_capture(cycle, 'season_fixtures')
     schedule = json.loads(raw)
     _, csv_bytes = read_capture(cycle, 'season_results_csv')
@@ -88,17 +99,24 @@ def refresh(directory, report):
     if not candidates or candidates[0][0] > now + timedelta(hours=72):
         report['state'] = 'outside_window'
         return
-    kickoff, match_id = candidates[0]
+    window = {mid: when for when, mid in candidates if when <= now + timedelta(hours=72)}
+    # The latest target's completion/gap queries also cover earlier target cutoffs.
+    match_id = max(window, key=window.get)
+    kickoff = window[match_id]
     report.update(provider_match_id=match_id, kickoff_at_utc=kickoff.isoformat())
-    if audit['missing'] or audit['conflicting_scores'] or audit['extra_rows']:
+    if audit['conflicting_scores'] or audit['extra_rows']:
         report['state'] = 'incomplete_results'
         return
+    if audit['missing']:
+        missing = sorted(row['match_id'] for row in audit['missing'])
+        coverage = dict(completed_matches=audit['finished'], matched_matches=audit['finished'] - len(missing),
+                        missing_csv_match_ids=missing)
+        (cycle/'results-coverage.json').write_text(json.dumps(coverage, sort_keys=True), encoding='utf-8')
     for role in ('historical_completions', 'coverage_gap'):
-        collector.collect(cycle, role, authority, fixture_id=match_id, as_of=now)
+        collect_role(cycle, role, authority, fixture_id=match_id, as_of=now)
     package = directory / 'signed.zip'
     pack_collection(cycle, package)
     # Establish the anonymous baseline before waking the worker with an upload.
-    window = {mid: when for when, mid in candidates if when <= now + timedelta(hours=72)}
     baseline = []
     for mid, when in window.items():
         query = urlencode({'kickoff': when.isoformat()})

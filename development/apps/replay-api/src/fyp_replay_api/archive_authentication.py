@@ -82,7 +82,8 @@ def bound_inventory(fixture, snapshot, scores, bindings, coverage, api, csv, com
                  and score.csv_version_sha256 == link['csv_version_sha256'], 'AUTH_SCORE_BINDING_MISMATCH')
         joined_id = 'bound-result-' + _digest(link)
         expected['result', score.match_id] = joined_id
-        expected['shots', score.match_id] = joined_id
+        if score.csv_position is not None:
+            expected['shots', score.match_id] = joined_id
     _require(selected == expected and len(selected) == len(snapshot.selected_revisions)
              and bindings['completion_capture_id'] == completion['capture_id']
              and bindings['completion_raw_sha256'] == completion['raw_sha256']

@@ -8,13 +8,13 @@ import os
 from pathlib import Path
 import sqlite3
 
-from epl_prediction.features import build_feature_snapshot
+from epl_prediction.features import build_feature_snapshot, partial_input_coverage
 from epl_prediction.serialization import content_sha256
 
 from .archive_authentication import bound_inventory
 from .completed_score_archive import CompletedArchiveSource, ODDS_NAMES, archived_cutoff_inventory, fixture_query_scopes
 from .local_history import _configuration
-from .source_archive import API_SOURCE, CSV_SOURCE, _canonical, _digest, _fixture_info, _require, _utc
+from .source_archive import API_SOURCE, CSV_SOURCE, UnverifiedModelInputs, _canonical, _digest, _fixture_info, _require, _utc
 from .strict_score_archive import ArchivedScoreSource, ArchivedScoreEvidence, INITIAL_API, INITIAL_CSV
 from .transport_proof import TransportVerifier, load_proof, read_capture
 from .upcoming import UpcomingResponse, load_aliases, project, team, upcoming_window, utc_now
@@ -153,18 +153,29 @@ def _make_document(cycle, fixture, configuration_path, mapping_path, *, eligibil
     scores = ArchivedScoreEvidence(cutoff, tuple(matches), 2)
     # Validate the entire projected input before accepting its durable binding.
     validation_time = {'ingested_at_utc': datetime.now(timezone.utc).isoformat()}
-    CompletedArchiveSource.assemble_history(fixture, configuration, scores, bindings, validation_time, coverage,
+    evidence = CompletedArchiveSource.assemble_history(fixture, configuration, scores, bindings, validation_time, coverage,
                                             validation_time, receipts, bodies, completion, rows, gap, mapping)
-    return dict(schema_version='collected-strict-history-v1', fixture=_fixture_info(fixture),
+    doc = dict(schema_version='collected-strict-history-v1', fixture=_fixture_info(fixture),
                 score_cutoff_utc=cutoff.isoformat(), configuration=configuration, team_mapping=mapping,
                 selected_versions=selected, bindings=bindings, coverage=coverage,
                 captures={r['role']: r for r in (*receipts.values(), completion, gap)})
+    missing = {m.match_id: m.provider_match_id for m in matches if m.csv_position is None}
+    if missing:
+        doc['input_coverage'] = partial_input_coverage(evidence, _utc(validation_time['ingested_at_utc']), missing)
+    return doc
+
+
+def _require_verified_inputs(doc):
+    blocked = doc.get('input_coverage', {}).get('blocked', {})
+    if blocked:
+        raise UnverifiedModelInputs(blocked)
 
 
 def accept_collection(cycle, fixture, configuration_path, mapping_path, *, history_directory=None,
                       eligibility_as_of=None):
     """Background-only join and acceptance of the four captures. Retries preserve the original time."""
     doc = _make_document(cycle, fixture, configuration_path, mapping_path, eligibility_as_of=eligibility_as_of)
+    _require_verified_inputs(doc)
     raw = _canonical(doc)
     digest = hashlib.sha256(raw).hexdigest()
     directory = Path(history_directory if history_directory is not None else cycle).resolve()
@@ -283,6 +294,11 @@ class CollectedHistorySource(CompletedArchiveSource):
         commit = {'ingested_at_utc': accepted}
         history = self.assemble_history(fixture, doc['configuration'], scores, doc['bindings'], commit,
                                         doc['coverage'], commit, receipts, bodies, completion, rows, gap, doc['team_mapping'])
+        missing = {m.match_id: m.provider_match_id for m in scores.matches if m.csv_position is None}
+        if missing:
+            checks = partial_input_coverage(history, _utc(accepted), missing)
+            _require(checks == doc.get('input_coverage'), 'INPUT_COVERAGE_BINDING_MISMATCH')
+            _require_verified_inputs(doc)
         return history, (scores, doc['bindings'], doc['coverage'], receipts[INITIAL_API], receipts[INITIAL_CSV],
                          completion, gap)
 

@@ -90,7 +90,7 @@ def accepted_entries(path, fixture, cutoff, aliases):
     return selected, through >= cutoff
 
 
-def projections(payload, raw_csv, fixture, aliases, cutoff=None):
+def projections(payload, raw_csv, fixture, aliases, cutoff=None, provider_only=()):
     """Only fields used by the target or its prior-date history affect these projections."""
     matches = payload['matches']
     by_id = {m['id']: m for m in matches}
@@ -122,6 +122,9 @@ def projections(payload, raw_csv, fixture, aliases, cutoff=None):
         home, away = (team(m[side], aliases).canonical_team_id for side in ('homeTeam', 'awayTeam'))
         day = _utc(m['utcDate']).date().isoformat()
         data = keyed.get((day, home, away))
+        if data is None and mid in provider_only and m['status'] == 'FINISHED':
+            full = m['score']['fullTime']
+            scores[mid] = (full['home'], full['away'])
         if data is None or m['status'] != 'FINISHED':
             continue
         try:
@@ -153,7 +156,8 @@ def inspect_archive_freshness(source, fixture, snapshot, *, selected_inventory_a
     aliases = load_aliases()
     release_schedules = getattr(source, 'release_schedules', None)
     inventory_cutoff = cutoff if release_schedules is not None else None
-    baseline = projections(baseline_api, initial[INITIAL_CSV], fixture, aliases, inventory_cutoff)
+    provider_only = {s.provider_match_id for s in scores.matches if s.csv_position is None}
+    baseline = projections(baseline_api, initial[INITIAL_CSV], fixture, aliases, inventory_cutoff, provider_only)
     base_rows = {m['id']: m for m in baseline_api['matches']}
     ids = {score.provider_match_id: score.match_id for score in scores.matches}
     policy = review_policy(source.freshness_policy, fixture, snapshot, ids)
@@ -163,7 +167,8 @@ def inspect_archive_freshness(source, fixture, snapshot, *, selected_inventory_a
     _, selected_rows, selected_refs = select_inputs(original.fixture, original.history, cutoff)
     _require(selected_refs == snapshot.selected_revisions, 'FRESHNESS_SNAPSHOT_BINDING_MISMATCH')
     selected_values = {
-        item: {row['match_id']: tuple(row[field] for field in fields) for row in selected_rows}
+        item: {row['match_id']: tuple(row[field] for field in fields) for row in selected_rows
+               if row['match_id'] in indexed[item]}
         for item, fields in (('scores', ('home_goals', 'away_goals')),
                              ('shots', ('home_shots', 'away_shots', 'home_shots_on_target', 'away_shots_on_target')))
     }
@@ -212,7 +217,7 @@ def inspect_archive_freshness(source, fixture, snapshot, *, selected_inventory_a
     for sequence, (order, accepted, row, captures) in enumerate(entries, start=1):
         payload = row['entry']['payload']
         csv_capture = captures.get(CSV_SOURCE)
-        values = projections(payload, csv_capture[1] if csv_capture else None, fixture, aliases, inventory_cutoff)
+        values = projections(payload, csv_capture[1] if csv_capture else None, fixture, aliases, inventory_cutoff, provider_only)
         current_rows = {m['id']: m for m in payload['matches']}
         changed_fields = {}
         for mid in base_rows.keys() & current_rows.keys():

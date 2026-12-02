@@ -459,6 +459,9 @@ async def prepare_strict_forecast(request: Request,
     try:
         return await run_in_threadpool(request.app.state.preparation_service.prepare, provider_match_id)
     except SourceArchiveError as error:
+        from .source_archive import UnverifiedModelInputs
+        if isinstance(error, UnverifiedModelInputs):
+            return JSONResponse({'error': error.code, 'missing_inputs': error.fields}, status_code=409)
         code = error.code
         if not isinstance(code, str) or re.fullmatch(r'[A-Z][A-Z0-9_]{0,79}', code) is None:
             code = 'STRICT_PREPARATION_FAILED'

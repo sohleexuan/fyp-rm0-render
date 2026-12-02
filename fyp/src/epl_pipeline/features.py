@@ -49,6 +49,19 @@ def summarize(history, role, day, window):
         "max_history_date": history[-1]["day"] if history else None}
 
 
+class UnverifiedInput(frozenset):
+    """Propagate uncorroborated fixture IDs through the same feature arithmetic as numbers."""
+    def __add__(self, other):
+        return UnverifiedInput(self.union(other)) if isinstance(other, UnverifiedInput) else self
+
+    __radd__ = __add__
+    __sub__ = __add__
+    __rsub__ = __add__
+
+    def __truediv__(self, denominator):
+        return self
+
+
 class _FeatureState:
     """One season's state; rendering a fixture never reads its result fields."""
 
@@ -85,7 +98,10 @@ class _FeatureState:
         for m in day_rows:
             for side, other in (("home", "away"), ("away", "home")):
                 gf, ga = m[f"{side}_goals"], m[f"{other}_goals"]
-                points = 3 if gf > ga else 1 if gf == ga else 0
+                if isinstance(gf, UnverifiedInput):
+                    points = gf
+                else:
+                    points = 3 if gf > ga else 1 if gf == ga else 0
                 self.histories[m[f"{side}_team_id"]].append(dict(day=m["match_date"], role=side, gf=gf, ga=ga,
                     points=points, shots=m[f"{side}_shots"], shots_on_target=m[f"{side}_shots_on_target"],
                     opponent_ppg=frozen_ppg.get(m[f"{other}_team_id"]), league_ppg=league_ppg))

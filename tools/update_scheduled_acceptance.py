@@ -73,6 +73,7 @@ def main():
     before = sorted(RUNTIME.glob('560663-before-timer-*.json'))
     first_run = next((s for s in slots if s['timer_dispatch_at'] and s['collector_started_at']), None)
     accepted = [s for s in slots if s['timer_dispatch_at'] and s['receipt'].get('new_archive')]
+    complete_archives = [s for s in accepted if not s['receipt']['audit']['missing']]
     published = [s for s in accepted if s['publication']]
     evidence = dict(initial_schedule=initial, scheduler=scheduler, slots=history + slots,
                     daily_schedule_first_observed=previous.get('daily_schedule_first_observed', scheduler),
@@ -81,7 +82,7 @@ def main():
                     incomplete_archive_rejection=old['signed_import_incomplete'],
                     before_timer_browser=read(before[-1]) if before else old['live_browser'],
                     first_timer=first_run and first_run['timer_dispatch_at'],
-                    first_new_archive=accepted[0]['receipt']['import'] if accepted else None,
+                    first_new_archive=complete_archives[0]['receipt']['import'] if complete_archives else None,
                     first_publication=published[0]['publication'] if published else None)
     save(target, evidence)
     doc = Document(OUTPUT/'Model automation follow-up.docx')
@@ -102,7 +103,7 @@ def main():
     doc.add_paragraph('First daily 10:00 timer launch: ' + (local(evidence['first_timer']) if first_run else
                       'awaiting a scheduler dispatch and a matching collector start.'))
     a = evidence['first_new_archive']
-    doc.add_paragraph('First new archive: ' + (f"{a['receipt']['completed_matches']} completed matches, "
+    doc.add_paragraph('First complete new archive: ' + (f"{a['receipt']['completed_matches']} completed matches, "
                       f"accepted {local(a['receipt']['accepted_at_utc'])}. SHA-256 {a['receipt']['archive_sha256']}."
                       if a else 'awaiting a new signed collection accepted by Render.'))
     p = evidence['first_publication']

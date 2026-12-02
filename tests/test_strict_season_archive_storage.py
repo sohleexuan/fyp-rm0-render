@@ -9,6 +9,75 @@ from zipfile import ZIP_DEFLATED, ZipFile
 
 import pytest
 
+
+def test_retained_models_with_missing_csv_row(releases, tmp_path, monkeypatch):
+    """Counterfactuals use in-memory CSV copies; signed provider files stay intact."""
+    import csv
+    import io
+    from datetime import datetime
+    from epl_prediction.features import build_feature_snapshot
+    from epl_prediction.prospective_contracts import CS_FEATURES
+    from fyp_replay_api import collected_history as ch
+    from fyp_replay_api.model_runtime import load_diagnostic_runtime
+    from fyp_replay_api.strict_score_archive import INITIAL_CSV
+
+    full = releases[1]
+    mid, selection = max(full.selections.items(), key=lambda pair: pair[1].cutoff_utc)
+    source, cutoff = selection.source, selection.cutoff_utc
+    fixture = next(f for f in source.offline_schedule(clock=lambda: cutoff).fixtures().items if f.provider_match_id == mid)
+    original, _ = ch._accepted(source.history_directory)
+    packets, bodies = ch._score_packets(source.cycle, fixture.season_start_date.year)
+    config, mapping = tmp_path/'config.json', tmp_path/'mapping.json'
+    config.write_bytes(ch._canonical(original['configuration']))
+    mapping.write_bytes(ch._canonical(original['team_mapping']))
+    class RecordedClock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return cutoff
+    monkeypatch.setattr(ch, 'datetime', RecordedClock)
+    evidence = []
+    assemble = ch.CompletedArchiveSource.assemble_history
+    def capture(*args):
+        evidence.append(assemble(*args))
+        return evidence[-1]
+    monkeypatch.setattr(ch.CompletedArchiveSource, 'assemble_history', staticmethod(capture))
+    def rebuild(raw):
+        monkeypatch.setattr(ch, '_score_packets', lambda *args: (packets, {**bodies, INITIAL_CSV: raw}))
+        doc = ch._make_document(source.cycle, fixture, config, mapping, eligibility_as_of=cutoff)
+        ev = evidence[-1]
+        return doc, build_feature_snapshot(ev.fixture, ev.history, as_of_utc=cutoff)
+    complete, snapshot = rebuild(bodies[INITIAL_CSV])
+    runtime, _ = load_diagnostic_runtime(REPOSITORY/'fyp')
+    def outputs(snap):
+        result = runtime.run(snap, clock=lambda: cutoff)['tasks']
+        assert all(r['status'] == 'computed' for r in result.values())
+        return {task:r['output'] for task,r in result.items()}
+    reference = outputs(snapshot)
+    teams = {fixture.home_team.canonical_team_id, fixture.away_team.canonical_team_id}
+    selected = sorted(complete['selected_versions'], key=lambda r:r['match_date'], reverse=True)
+    def involves(r):
+        return bool(teams & {r['home_team_id'], r['away_team_id']})
+    csv_rows = list(csv.DictReader(io.StringIO(bodies[INITIAL_CSV].decode('utf-8-sig'))))
+    for affected in (False, True):
+        missing = next(r for r in selected if involves(r) == affected)
+        buffer = io.StringIO()
+        writer = csv.DictWriter(buffer, fieldnames=csv_rows[0].keys())
+        writer.writeheader()
+        writer.writerows(r for position,r in enumerate(csv_rows, 2) if position != missing['csv_position'])
+        doc, snap = rebuild(buffer.getvalue().encode())
+        gaps = [r for r in doc['selected_versions'] if r['csv_position'] is None]
+        assert len(doc['selected_versions']) == len(selected)
+        assert [r['provider_match_id'] for r in gaps] == [missing['provider_match_id']]
+        if affected:
+            with pytest.raises(SourceArchiveError, match='UNVERIFIED_MODEL_INPUTS'):
+                ch._require_verified_inputs(doc)
+            assert any('shots_avg_5' in k for k in doc['input_coverage']['blocked'])
+        else:
+            ch._require_verified_inputs(doc)
+            assert doc['input_coverage']['verified'] == {k:snapshot.feature_map[k] for k in CS_FEATURES}
+            assert all(snap.feature_map[k] == snapshot.feature_map[k] for k in CS_FEATURES)
+            assert outputs(snap) == reference
+
 from fyp_replay_api.source_archive import SourceArchiveError, _utc
 from fyp_replay_api.strict_release_config import load_strict_source
 from fyp_replay_api.strict_season_archive import FILES, SeasonArchiveSchedule, StrictSeasonArchives, _hash

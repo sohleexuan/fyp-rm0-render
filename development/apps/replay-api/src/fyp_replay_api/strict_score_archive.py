@@ -36,8 +36,8 @@ class ArchivedScore:
     provider_capture_id: str
     provider_version_sha256: str
     csv_capture_id: str
-    csv_position: int
-    csv_version_sha256: str
+    csv_position: int | None
+    csv_version_sha256: str | None
 
 
 @dataclass(frozen=True)
@@ -110,14 +110,17 @@ class ArchivedScoreSource:
                     or provider_id == fixture.provider_match_id):
                 continue
             key = (row['match_date'], *pair)
-            _require(key in csv_rows, f'MISSING_RESULTS_CSV_MATCH_{provider_id}')
-            partner = csv_rows[key]
-            _require(key not in used_csv and partner['score'] == (row['home_goals'], row['away_goals']),
-                     'SOURCE_RESULT_MISMATCH')
-            used_csv.add(key)
+            partner = csv_rows.get(key)
+            if partner is None:
+                _require(eligibility_as_of is not None, f'MISSING_RESULTS_CSV_MATCH_{provider_id}')
+            else:
+                _require(key not in used_csv and partner['score'] == (row['home_goals'], row['away_goals']),
+                         'SOURCE_RESULT_MISMATCH')
+                used_csv.add(key)
             match = ArchivedScore(
-                provider_id, row['match_id'], *partner['score'], api['capture_id'],
-                _digest(raw_matches[provider_id]), csv_receipt['capture_id'], partner['source_row'], partner['row_sha256'],
+                provider_id, row['match_id'], row['home_goals'], row['away_goals'], api['capture_id'],
+                _digest(raw_matches[provider_id]), csv_receipt['capture_id'],
+                partner['source_row'] if partner else None, partner['row_sha256'] if partner else None,
             )
             matches.append(match)
             selected.append(dict(

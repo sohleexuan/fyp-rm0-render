@@ -8,6 +8,7 @@ from uuid import uuid5, NAMESPACE_URL
 from fastapi import APIRouter, Depends, HTTPException, Request
 from .admin_auth import require_admin
 from .upcoming import timestamp, schedule_allows_preparation
+from .source_archive import UnverifiedModelInputs
 
 router = APIRouter(
     prefix="/api/v1/admin/forecast-jobs", dependencies=[Depends(require_admin)]
@@ -261,6 +262,8 @@ class ForecastJobs:
                 continue
             try:
                 self.process(f, f.provider_match_id in retry)
+            except UnverifiedModelInputs as error:
+                self.record(f, "missing_inputs", error.code)
             except Exception as error:
                 self.record(
                     f, "failed", getattr(error, "code", None) or "FORECAST_JOB_FAILED"

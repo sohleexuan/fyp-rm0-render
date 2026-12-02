@@ -11,6 +11,10 @@ def pack_collection(cycle: Path, destination: Path):
     total = 0
     buffer = BytesIO()
     with ZipFile(buffer, 'w', compression=ZIP_DEFLATED) as package:
+        if (cycle/'results-coverage.json').is_file():
+            data = (cycle/'results-coverage.json').read_bytes()
+            total += len(data)
+            package.writestr('results-coverage.json', data)
         for role in roles:
             for name in ('capture.json', 'proof.json', 'response.raw'):
                 member = Path('captures', role, name)

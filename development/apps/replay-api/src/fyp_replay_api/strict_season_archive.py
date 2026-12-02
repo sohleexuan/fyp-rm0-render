@@ -19,6 +19,7 @@ from .upcoming import load_aliases, project
 
 LIMIT = 8 * 1024 * 1024
 FILES = tuple(f'captures/{role}/{name}' for role in ROLES for name in ('capture.json','proof.json','response.raw'))
+COVERAGE_FILE = 'results-coverage.json'
 DIRECTORIES = {'captures/'} | {f'captures/{role}/' for role in ROLES}
 TABLE = 'fr3_preview.strict_season_archives'
 
@@ -28,16 +29,17 @@ def _hash(raw):
 
 
 def _file_hash(directory):
-    return _digest({name: _hash((directory / name).read_bytes()) for name in FILES})
+    files = (*FILES, COVERAGE_FILE) if (directory/COVERAGE_FILE).is_file() else FILES
+    return _digest({name: _hash((directory / name).read_bytes()) for name in files})
 
 
 def _unpack(raw, directory):
     _require(0 < len(raw) <= LIMIT, 'STRICT_ARCHIVE_SIZE_INVALID')
     with ZipFile(BytesIO(raw)) as archive:
         entries = archive.infolist()
-        _require(len(entries) <= len(FILES) + len(DIRECTORIES), 'STRICT_ARCHIVE_LAYOUT_INVALID')
+        _require(len(entries) <= len(FILES) + len(DIRECTORIES) + 1, 'STRICT_ARCHIVE_LAYOUT_INVALID')
         names = [i.orig_filename for i in entries]
-        _require(len(set(names)) == len(names) and set(FILES) <= set(names) <= set(FILES) | DIRECTORIES,
+        _require(len(set(names)) == len(names) and set(FILES) <= set(names) <= set(FILES) | DIRECTORIES | {COVERAGE_FILE},
                  'STRICT_ARCHIVE_LAYOUT_INVALID')
         _require(sum(i.file_size for i in entries) <= LIMIT, 'STRICT_ARCHIVE_SIZE_INVALID')
         for item in entries:
@@ -137,7 +139,16 @@ class StrictSeasonArchives:
             doc = _make_document(directory, fixture, config, mapping, eligibility_as_of=at)
             completed = {r['provider_match_id'] for r in doc['bindings']['matches']}
             _require(completed == {r['id'] for r in rows if r['status'] == 'FINISHED'}, 'STRICT_ARCHIVE_ROSTER_MISMATCH')
-            return self._inventory(directory, packets, payload, completed)
+            inventory = self._inventory(directory, packets, payload, completed)
+            missing = sorted(r['provider_match_id'] for r in doc['selected_versions'] if r['csv_position'] is None)
+            if missing or (directory/COVERAGE_FILE).exists():
+                coverage = dict(completed_matches=len(completed), matched_matches=len(completed)-len(missing),
+                                missing_csv_match_ids=missing)
+                _require((directory/COVERAGE_FILE).is_file()
+                         and strict_json((directory/COVERAGE_FILE).read_bytes()) == coverage,
+                         'STRICT_ARCHIVE_CSV_COVERAGE_MISMATCH')
+                inventory.status.update(coverage)
+            return inventory
         except SourceArchiveError:
             raise
         except (BadZipFile, OSError, KeyError, TypeError, ValueError, IndexError, sqlite3.Error,
