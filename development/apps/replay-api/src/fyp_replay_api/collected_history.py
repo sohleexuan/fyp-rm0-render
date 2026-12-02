@@ -152,7 +152,9 @@ def _make_document(cycle, fixture, configuration_path, mapping_path, *, eligibil
     mapping = json.loads(Path(mapping_path).read_bytes())
     scores = ArchivedScoreEvidence(cutoff, tuple(matches), 2)
     # Validate the entire projected input before accepting its durable binding.
-    validation_time = {'ingested_at_utc': datetime.now(timezone.utc).isoformat()}
+    # Replay package validation at its original eligibility instant, including on a cold restore.
+    validation_at = _utc(eligibility_as_of) if eligibility_as_of is not None else datetime.now(timezone.utc)
+    validation_time = {'ingested_at_utc': validation_at.isoformat()}
     evidence = CompletedArchiveSource.assemble_history(fixture, configuration, scores, bindings, validation_time, coverage,
                                             validation_time, receipts, bodies, completion, rows, gap, mapping)
     doc = dict(schema_version='collected-strict-history-v1', fixture=_fixture_info(fixture),
@@ -160,7 +162,7 @@ def _make_document(cycle, fixture, configuration_path, mapping_path, *, eligibil
                 selected_versions=selected, bindings=bindings, coverage=coverage,
                 captures={r['role']: r for r in (*receipts.values(), completion, gap)})
     missing = {m.match_id: m.provider_match_id for m in matches if m.csv_position is None}
-    if missing:
+    if eligibility_as_of is not None:
         doc['input_coverage'] = partial_input_coverage(evidence, _utc(validation_time['ingested_at_utc']), missing)
     return doc
 
@@ -295,7 +297,7 @@ class CollectedHistorySource(CompletedArchiveSource):
         history = self.assemble_history(fixture, doc['configuration'], scores, doc['bindings'], commit,
                                         doc['coverage'], commit, receipts, bodies, completion, rows, gap, doc['team_mapping'])
         missing = {m.match_id: m.provider_match_id for m in scores.matches if m.csv_position is None}
-        if missing:
+        if missing or 'input_coverage' in doc:
             checks = partial_input_coverage(history, _utc(accepted), missing)
             _require(checks == doc.get('input_coverage'), 'INPUT_COVERAGE_BINDING_MISMATCH')
             _require_verified_inputs(doc)

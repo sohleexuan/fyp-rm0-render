@@ -145,7 +145,7 @@ class StrictSeasonArchives:
                 coverage = dict(completed_matches=len(completed), matched_matches=len(completed)-len(missing),
                                 missing_csv_match_ids=missing)
                 _require((directory/COVERAGE_FILE).is_file()
-                         and strict_json((directory/COVERAGE_FILE).read_bytes()) == coverage,
+                         and _canonical(strict_json((directory/COVERAGE_FILE).read_bytes())) == _canonical(coverage),
                          'STRICT_ARCHIVE_CSV_COVERAGE_MISMATCH')
                 inventory.status.update(coverage)
             return inventory
