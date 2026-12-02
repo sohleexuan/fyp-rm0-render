@@ -8,6 +8,7 @@ from pathlib import Path
 import sys
 import time
 from urllib.error import HTTPError
+from urllib.parse import urlencode
 from urllib.request import Request, build_opener
 from uuid import uuid4
 
@@ -96,6 +97,23 @@ def refresh(directory, report):
         collector.collect(cycle, role, authority, fixture_id=match_id, as_of=now)
     package = directory / 'signed.zip'
     pack_collection(cycle, package)
+    # Establish the anonymous baseline before waking the worker with an upload.
+    window = {mid: when for when, mid in candidates if when <= now + timedelta(hours=72)}
+    baseline = []
+    for mid, when in window.items():
+        query = urlencode({'kickoff': when.isoformat()})
+        url = f'{ORIGIN}/api/v1/saved-predictions/by-fixture/{mid}?{query}'
+        item = dict(match_id=mid, kickoff_at_utc=when.isoformat())
+        try:
+            with build_opener(NoRedirects()).open(url, timeout=20) as response:
+                existing = json.load(response)
+                item.update(http=response.status, empty=existing is None,
+                            record_id=existing['record_id'] if existing is not None else None)
+        except (OSError, ValueError, KeyError, TypeError) as error:
+            item['error'] = type(error).__name__
+        item['checked_at_utc'] = datetime.now(timezone.utc).isoformat()
+        baseline.append(item)
+    (directory / 'before-upload.json').write_text(json.dumps(baseline, indent=2), encoding='utf-8')
     report['import'] = upload(package, authority)
     report['state'] = 'accepted' if report['import']['http'] == 200 else 'import_failed'
 

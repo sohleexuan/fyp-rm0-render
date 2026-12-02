@@ -226,7 +226,7 @@ def test_scheduled_job_reuses_eligible_receipt(case):
         assert not public
 
 
-def test_new_archive_rescans_missing_fixture_without_manual_retry():
+def test_new_archive_rescans_missing_fixture_without_manual_retry(caplog):
     now = datetime.now(timezone.utc)
     f = NS(provider_match_id=101, competition_code='PL', status='TIMED',
            kickoff_at_utc=now + timedelta(hours=4), home_team=NS(name='Home'), away_team=NS(name='Away'))
@@ -241,4 +241,10 @@ def test_new_archive_rescans_missing_fixture_without_manual_retry():
     jobs.archive_accepted()
     jobs.tick()
     jobs.tick()
+    assert calls == [(101, False)]
+    assert 'previously_available=' not in caplog.text
+    jobs.record(f, 'available')
+    with caplog.at_level('INFO', logger='uvicorn.error'):
+        jobs.tick()
+    assert 'previously_available=101' in caplog.text
     assert calls == [(101, False)]

@@ -235,6 +235,16 @@ class ForecastJobs:
                         reason="FIXTURE_NO_LONGER_IN_WINDOW",
                         checked=now.isoformat(),
                     )
+        # A later real scan is the witness for the post-admission uniqueness check.
+        previously_available = [
+            f.provider_match_id for f in fixtures
+            if (prior := self.items.get(f.provider_match_id))
+            and prior["state"] == "available"
+            and prior["kickoff"] == f.kickoff_at_utc.isoformat()
+        ]
+        if previously_available:
+            log.info("Scheduled EPL scan checked=%s previously_available=%s",
+                     now.isoformat(), ",".join(map(str, previously_available)))
         for f in fixtures:
             if self.stop.is_set():
                 break
