@@ -1,5 +1,9 @@
 """Administrator access to the current signed season collection."""
+import hashlib
 import re
+import time
+
+from cryptography.exceptions import InvalidSignature
 
 from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import JSONResponse
@@ -29,7 +33,32 @@ def collection_status(request: Request):
 
 @router.post('', dependencies=[Depends(require_admin_zip)])
 async def import_collection(request: Request):
+    return await _import(request, _service(request))
+
+
+def upload_statement(stamp, digest):
+    return f'fyp-epl-season-import-v1\n{stamp}\n{digest}'.encode('ascii')
+
+
+@router.post('/collector')
+async def collector_import(request: Request):
     service = _service(request)
+    if request.headers.get('content-type') != 'application/zip':
+        raise HTTPException(415)
+    stamp = request.headers.get('x-fyp-observed-at', '')
+    digest = request.headers.get('x-fyp-package-sha256', '')
+    signature = request.headers.get('x-fyp-collector-signature', '')
+    if (not re.fullmatch(r'[0-9]{10}', stamp) or abs(time.time() - int(stamp)) > 300
+            or not re.fullmatch(r'[a-f0-9]{64}', digest) or not re.fullmatch(r'[a-f0-9]{128}', signature)):
+        raise HTTPException(403)
+    try:
+        service.base.verifier.key.verify(bytes.fromhex(signature), upload_statement(stamp, digest))
+    except InvalidSignature:
+        raise HTTPException(403) from None
+    return await _import(request, service, digest=digest)
+
+
+async def _import(request, service, digest=None):
     lengths = request.headers.getlist('content-length')
     if lengths:
         if len(lengths) != 1 or re.fullmatch(r'[0-9]{1,19}', lengths[0]) is None:
@@ -43,8 +72,14 @@ async def import_collection(request: Request):
         payload.extend(chunk)
     if not payload:
         raise HTTPException(400, 'INVALID_REQUEST')
+    if digest is not None and hashlib.sha256(payload).hexdigest() != digest:
+        raise HTTPException(400, 'INVALID_REQUEST')
     try:
-        return await run_in_threadpool(service.import_archive, bytes(payload))
+        receipt = await run_in_threadpool(service.import_archive, bytes(payload))
+        jobs = getattr(request.app.state, 'forecast_jobs', None)
+        if jobs is not None and not receipt['already_accepted']:
+            jobs.archive_accepted()
+        return receipt
     except SourceArchiveError as error:
         code = error.code
         if not isinstance(code, str) or re.fullmatch(r'[A-Z][A-Z0-9_]{0,79}', code) is None:

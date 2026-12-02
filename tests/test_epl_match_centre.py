@@ -224,3 +224,21 @@ def test_scheduled_job_reuses_eligible_receipt(case):
         assert calls == [eid] and public["id"] == "saved"
     else:
         assert not public
+
+
+def test_new_archive_rescans_missing_fixture_without_manual_retry():
+    now = datetime.now(timezone.utc)
+    f = NS(provider_match_id=101, competition_code='PL', status='TIMED',
+           kickoff_at_utc=now + timedelta(hours=4), home_team=NS(name='Home'), away_team=NS(name='Away'))
+    listing = NS(items=[f], state='available', issue=None)
+    preview = NS(clock=lambda: now, schedule=NS(fixtures=lambda: listing))
+    jobs = ForecastJobs(preview, None, None, None, enabled=True)
+    calls = []
+    jobs.process = lambda fixture, retry: calls.append((fixture.provider_match_id, retry))
+    jobs.record(f, 'failed', 'STRICT_SIGNED_TIME_COVERAGE_UPDATE_REQUIRED')
+    jobs.tick()
+    assert not calls
+    jobs.archive_accepted()
+    jobs.tick()
+    jobs.tick()
+    assert calls == [(101, False)]

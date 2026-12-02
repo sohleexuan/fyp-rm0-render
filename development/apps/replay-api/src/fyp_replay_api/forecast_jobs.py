@@ -46,6 +46,7 @@ class ForecastJobs:
         self.thread = None
         self.items = {}
         self.retries = set()
+        self.new_archive = False
         self.checked = None
         self.issue = None
 
@@ -87,6 +88,11 @@ class ForecastJobs:
                 issue=self.issue,
                 items=list(self.items.values()),
             )
+
+    def archive_accepted(self):
+        with self.lock:
+            self.new_archive = True
+        self.wake.set()
 
     def retry(self, mid):
         with self.lock:
@@ -131,6 +137,9 @@ class ForecastJobs:
         ):
             return self.record(f, "review", reason or "FIXTURE_CHANGED")
         self.public.allow_general_view(r["record_id"], self.history)
+        log.info("Scheduled EPL admission match=%s execution=%s record=%s completed=%s saved=%s kickoff=%s",
+                 f.provider_match_id, eid, r["record_id"], p["completed_at_utc"], r["saved_at_utc"],
+                 f.kickoff_at_utc.isoformat())
         self.record(f, "available")
 
     def process(self, f, retry=False):
@@ -212,6 +221,7 @@ class ForecastJobs:
             self.checked = now.isoformat()
             self.issue = getattr(listing, "issue", None)
             retry, self.retries = self.retries, set()
+            new_archive, self.new_archive = self.new_archive, False
             active = {f.provider_match_id for f in fixtures}
             self.items = {
                 k: v
@@ -235,7 +245,7 @@ class ForecastJobs:
                 and f.provider_match_id not in retry
                 and (
                     prev["state"] == "available"
-                    or now - timestamp(prev["checked"]) < timedelta(minutes=30)
+                    or (not new_archive and now - timestamp(prev["checked"]) < timedelta(minutes=30))
                 )
             ):
                 continue

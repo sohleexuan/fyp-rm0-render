@@ -49,3 +49,38 @@ def test_archive_import_requires_explicit_bounded_same_origin_admin_upload(monke
         assert imports == [b'ZIP', b'ZIP']
         del app.state.season_archives
         assert client.get(path).status_code == 404
+
+
+def test_enrolled_collector_import_checks_signature_body_and_time():
+    import hashlib
+    import time
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+
+    app = FastAPI()
+    app.include_router(routes.router)
+    key = Ed25519PrivateKey.generate()
+    calls = []
+    wakes = []
+    def accept(raw):
+        calls.append(raw)
+        return {'already_accepted': len(calls) > 1}
+    app.state.season_archives = SimpleNamespace(
+        base=SimpleNamespace(verifier=SimpleNamespace(key=key.public_key())), import_archive=accept)
+    app.state.forecast_jobs = SimpleNamespace(archive_accepted=lambda: wakes.append(True))
+    url = '/api/v1/admin/strict-collections/collector'
+    raw = b'collection'
+    digest = hashlib.sha256(raw).hexdigest()
+    def headers(stamp, signer):
+        stamp = str(stamp)
+        return {'Content-Type': 'application/zip', 'X-FYP-Observed-At': stamp,
+                'X-FYP-Package-Sha256': digest,
+                'X-FYP-Collector-Signature': signer.sign(routes.upload_statement(stamp, digest)).hex()}
+    now = int(time.time())
+    with TestClient(app) as client:
+        assert client.post(url, content=raw, headers=headers(now-400, key)).status_code == 403
+        assert client.post(url, content=raw, headers=headers(now, Ed25519PrivateKey.generate())).status_code == 403
+        assert client.post(url, content=b'changed', headers=headers(now, key)).status_code == 400
+        assert not calls and not wakes
+        for _ in range(2):
+            assert client.post(url, content=raw, headers=headers(now, key)).status_code == 200
+        assert calls == [raw, raw] and wakes == [True]

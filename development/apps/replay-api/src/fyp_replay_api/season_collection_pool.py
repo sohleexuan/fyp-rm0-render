@@ -2,6 +2,7 @@
 from contextlib import closing
 from datetime import datetime, timezone
 import json
+import logging
 import os
 from pathlib import Path
 import sqlite3
@@ -156,6 +157,7 @@ def _refresh(cycle, records, payload, fixture, base, pool, at, *, refresh_schedu
 
 def _candidate(base, fixture, pool, at):
     cycles = [base.cycle]
+    retained = None
     accepted_archives = getattr(base, 'accepted_season_archives', None)
     if accepted_archives is not None:
         retained = accepted_archives.current()
@@ -195,6 +197,11 @@ def _candidate(base, fixture, pool, at):
             if error.code not in ('COVERAGE_GAP_DOES_NOT_REACH_CUTOFF', 'COVERAGE_RESULT_SET_MISMATCH'):
                 raise
             continue
+        if retained is not None and candidate == retained.cycle:
+            logging.getLogger('uvicorn.error').info(
+                'EPL input selection match=%s archive=%s source=%s completed=%s accepted_at=%s',
+                fixture.provider_match_id, retained.status['archive_sha256'], retained.status['source'],
+                retained.status['completed_matches'], retained.status['accepted_at_utc'])
         return (candidate, captures, season), None
     return (cycle, records, payload), 'coverage'
 
@@ -205,7 +212,10 @@ def select_cycle(base, fixture, database, at, *, on_provider_request=None):
     evidence, refresh = _candidate(base, fixture, pool, at)
     if refresh is None:
         return evidence
-    _require(pool is not None, 'STRICT_LOCAL_COLLECTOR_UNAVAILABLE')
+    if pool is None:
+        code = ('STRICT_SIGNED_SCHEDULE_UPDATE_REQUIRED' if refresh == 'schedule'
+                else 'STRICT_SIGNED_TIME_COVERAGE_UPDATE_REQUIRED')
+        raise SourceArchiveError(code)
     with database.connect() as db:
         acquired, = db.execute('SELECT pg_try_advisory_xact_lock(hashtext(%s))',
                                ('fyp_strict_collection:' + str(fixture.season_id),)).fetchone()

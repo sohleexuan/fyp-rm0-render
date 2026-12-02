@@ -1,0 +1,120 @@
+"""Refresh the EPL model archive from the enrolled Windows collector."""
+import argparse
+from datetime import datetime, timedelta, timezone
+import hashlib
+import json
+import os
+from pathlib import Path
+import sys
+import time
+from urllib.error import HTTPError
+from urllib.request import Request, build_opener
+from uuid import uuid4
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path[:0] = [str(ROOT / 'development/apps/replay-api/src'), str(ROOT / 'cloud_src'), str(ROOT / 'fyp/src')]
+from fyp_replay_api import collect_authenticated_sources as collector
+from fyp_replay_api.admin_strict_import import upload_statement
+from fyp_replay_api.source_archive import _csv_rows
+from fyp_replay_api.transport_proof import read_capture
+from fyp_replay_api.upcoming import NoRedirects, load_aliases, team
+from pack_strict_collection import pack_collection
+
+ORIGIN = 'https://fyp-rm0-render.onrender.com'
+
+
+def reconcile(schedule, csv_bytes, cutoff):
+    aliases = load_aliases()
+    year = int(schedule['matches'][0]['season']['startDate'][:4])
+    rows = _csv_rows(csv_bytes, aliases, year, cutoff.date() + timedelta(days=1))
+    finished = set()
+    missing, conflicts = [], []
+    for fixture in schedule['matches']:
+        kickoff = datetime.fromisoformat(fixture['utcDate'])
+        if fixture['status'] != 'FINISHED' or kickoff > cutoff:
+            continue
+        sides = [team(fixture[k], aliases).canonical_team_id for k in ('homeTeam', 'awayTeam')]
+        key = (kickoff.date().isoformat(), *sides)
+        if None in sides or key in finished:
+            raise ValueError('Fixture identity could not be uniquely mapped')
+        finished.add(key)
+        entry = dict(match_id=fixture['id'], date=key[0], home=sides[0], away=sides[1])
+        if key not in rows:
+            missing.append(entry)
+        elif rows[key]['score'] != tuple(fixture['score']['fullTime'][k] for k in ('home', 'away')):
+            conflicts.append(entry)
+    return dict(finished=len(finished), csv_rows=len(rows), missing=missing,
+                conflicting_scores=conflicts, extra_rows=sorted(rows.keys() - finished))
+
+
+def upload(package, authority):
+    stamp = str(int(time.time()))
+    raw = package.read_bytes()
+    digest = hashlib.sha256(raw).hexdigest()
+    signature = collector.observer(authority).sign(upload_statement(stamp, digest))
+    headers = {'Content-Type': 'application/zip', 'X-FYP-Observed-At': stamp,
+               'X-FYP-Package-Sha256': digest, 'X-FYP-Collector-Signature': signature.hex()}
+    request = Request(ORIGIN + '/api/v1/admin/strict-collections/collector', data=raw, headers=headers)
+    try:
+        with build_opener(NoRedirects()).open(request, timeout=100) as response:
+            receipt = json.load(response)
+            if receipt.get('source') not in ('postgres', 'release') or not receipt.get('archive_sha256'):
+                raise ValueError('Unexpected collection receipt')
+            return dict(http=response.status, package_sha256=digest, receipt=receipt)
+    except HTTPError as error:
+        try:
+            reason = json.load(error).get('error')
+        except (ValueError, AttributeError):
+            reason = None
+        return dict(http=error.code, package_sha256=digest, error=reason)
+
+
+def refresh(directory, report):
+    authority = collector.authority_dir()
+    if not all((authority / n).is_file() for n in ('observer-private.dpapi', 'observer-public.pem')):
+        raise ValueError('Existing enrolled collector required')
+    cycle = directory / 'cycle'
+    for role in ('season_fixtures', 'season_results_csv'):
+        collector.collect(cycle, role, authority)
+    _, raw = read_capture(cycle, 'season_fixtures')
+    schedule = json.loads(raw)
+    _, csv_bytes = read_capture(cycle, 'season_results_csv')
+    now = datetime.now(timezone.utc)
+    audit = reconcile(schedule, csv_bytes, now)
+    report.update(checked_at_utc=now.isoformat(), audit=audit, csv_sha256=hashlib.sha256(csv_bytes).hexdigest())
+    candidates = sorted((datetime.fromisoformat(f['utcDate']), f['id']) for f in schedule['matches']
+                        if f['status'] == 'TIMED' and now < datetime.fromisoformat(f['utcDate']))
+    if not candidates or candidates[0][0] > now + timedelta(hours=72):
+        report['state'] = 'outside_window'
+        return
+    kickoff, match_id = candidates[0]
+    report.update(provider_match_id=match_id, kickoff_at_utc=kickoff.isoformat())
+    if audit['missing'] or audit['conflicting_scores'] or audit['extra_rows']:
+        report['state'] = 'incomplete_results'
+        return
+    for role in ('historical_completions', 'coverage_gap'):
+        collector.collect(cycle, role, authority, fixture_id=match_id, as_of=now)
+    package = directory / 'signed.zip'
+    pack_collection(cycle, package)
+    report['import'] = upload(package, authority)
+    report['state'] = 'accepted' if report['import']['http'] == 200 else 'import_failed'
+
+
+if __name__ == '__main__':
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--output', type=Path, default=Path(os.environ['LOCALAPPDATA']) / 'epl-fyp-live' / 'collections')
+    args = parser.parse_args()
+    started = datetime.now(timezone.utc)
+    directory = args.output / (started.strftime('%Y%m%dT%H%M%SZ-') + uuid4().hex[:8])
+    directory.mkdir(parents=True)
+    report = dict(started_at_utc=started.isoformat())
+    try:
+        refresh(directory, report)
+    except Exception as error:
+        # Network exceptions can include a query credential. Only retain safe diagnostics.
+        code = getattr(error, 'code', None)
+        report.update(state='failed', error=code if isinstance(code, (int, str)) else type(error).__name__)
+    report['finished_at_utc'] = datetime.now(timezone.utc).isoformat()
+    (directory / 'receipt.json').write_text(json.dumps(report, indent=2), encoding='utf-8')
+    print(json.dumps(report))
+    sys.exit(1 if report['state'] in ('failed', 'import_failed') else 0)
