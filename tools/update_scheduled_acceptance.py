@@ -4,11 +4,10 @@ import json
 import os
 from pathlib import Path
 from docx import Document
-from record_scheduled_sync import MYT, ROOT, save, schedule_info
+from record_scheduled_sync import FIRST_DAILY, MYT, ROOT, save, schedule_info
 
 OUTPUT = Path.home() / 'Documents/ChatGPT/EPL-acceptance-20261202'
 RUNTIME = Path(os.environ['LOCALAPPDATA']) / 'epl-fyp-live'
-FIRST = datetime(2026, 12, 2, 17, 15, tzinfo=MYT)
 
 
 def read(path):
@@ -38,9 +37,15 @@ def main():
     initial = previous.get('initial_schedule', scheduler)
     past = {s['planned_at']: s for s in previous.get('slots', [])}
     old = read(OUTPUT/'Model automation evidence.json')
+    # Keep the old plan as a historical observation, including the undelivered 17:15 slot.
+    history = [dict(s) for s in past.values() if datetime.fromisoformat(s['planned_at']) < FIRST_DAILY]
+    for entry in history:
+        if entry['state'] == 'scheduled' and not entry['timer_dispatch_at'] and not entry['collector_started_at']:
+            entry['state'] = 'superseded'
     slots = []
-    planned = FIRST
-    while planned <= now + timedelta(hours=6):
+    planned = FIRST_DAILY
+    horizon = max(now, datetime.fromisoformat(scheduler['next_planned'])) if scheduler.get('next_planned') else now
+    while planned <= horizon:
         key = planned.isoformat()
         directory = ROOT / planned.strftime('%Y%m%d-%H%M-MYT')
         start = read(directory/'start.json')
@@ -63,13 +68,14 @@ def main():
         slots.append(dict(planned_at=key, timer_dispatch_at=event, state=state,
                           collector_started_at=start.get('collector_started_at'), receipt=receipt,
                           publication=proof, evidence_directory=str(directory) if directory.exists() else None))
-        planned += timedelta(hours=6)
+        planned += timedelta(days=1)
     signed = old['signed_commissioning_run']
     before = sorted(RUNTIME.glob('560663-before-timer-*.json'))
     first_run = next((s for s in slots if s['timer_dispatch_at'] and s['collector_started_at']), None)
     accepted = [s for s in slots if s['timer_dispatch_at'] and s['receipt'].get('new_archive')]
     published = [s for s in accepted if s['publication']]
-    evidence = dict(initial_schedule=initial, scheduler=scheduler, slots=slots,
+    evidence = dict(initial_schedule=initial, scheduler=scheduler, slots=history + slots,
+                    daily_schedule_first_observed=previous.get('daily_schedule_first_observed', scheduler),
                     manual_commissioning=signed, previous_worker=old['deployed_worker'],
                     old_archive_ack=old['signed_import_already_active'],
                     incomplete_archive_rejection=old['signed_import_incomplete'],
@@ -93,7 +99,7 @@ def main():
                       'matches at ' + local(ui.get('checked_at_utc') or ui['at']) +
                       '. The fixture request returned HTTP 200 and the page displayed no public prediction.')
     doc.add_heading('Observed outcomes', 2)
-    doc.add_paragraph('First timer launch: ' + (local(evidence['first_timer']) if first_run else
+    doc.add_paragraph('First daily 10:00 timer launch: ' + (local(evidence['first_timer']) if first_run else
                       'awaiting a scheduler dispatch and a matching collector start.'))
     a = evidence['first_new_archive']
     doc.add_paragraph('First new archive: ' + (f"{a['receipt']['completed_matches']} completed matches, "
@@ -108,7 +114,8 @@ def main():
     doc.add_heading('Timer observations', 2)
     descriptions = {'scheduled':'scheduled, awaiting dispatch', 'incomplete_results':'collector ran; source results incomplete',
                     'no_timer_start_observed':'no timer start observed', 'accepted':'collector received an import receipt'}
-    for s in slots:
+    descriptions['superseded'] = 'superseded before dispatch by the daily 10:00 schedule'
+    for s in history + slots:
         r = s['receipt']
         details = descriptions.get(s['state'], s['state'].replace('_', ' '))
         if s['timer_dispatch_at']:

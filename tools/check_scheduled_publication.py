@@ -7,7 +7,6 @@ from pathlib import Path
 import re
 import subprocess
 import sys
-from urllib.parse import urlencode
 from urllib.request import urlopen
 
 from record_scheduled_sync import save
@@ -78,29 +77,12 @@ def inspect(slot):
             verified[int(b['id'])] = b['execution_fixture']
     fixtures = {f['provider_match_id']: f for f in listing['items'] if f['status'] == 'TIMED'
                 and now < dt(f['kickoff_at_utc']) <= now + timedelta(hours=72)}
-    for mid, f in verified.items():
-        fixtures.setdefault(mid, f)
-    ordered = sorted(fixtures.values(), key=lambda f: (f['provider_match_id'] != 560663, f['kickoff_at_utc']))
     if verified:
-        ordered = [f for f in ordered if f['provider_match_id'] in verified]
-    elif (560663 in baseline and 560663 in fixtures
-          and dt(baseline[560663]['kickoff_at_utc']) == dt(fixtures[560663]['kickoff_at_utc'])
-          == dt('2026-12-02T19:30:00+00:00')):
-        # A different execution could have reached the guest between baseline and acceptance.
-        query = urlencode({'kickoff': fixtures[560663]['kickoff_at_utc']})
-        with urlopen(ORIGIN + '/api/v1/saved-predictions/by-fixture/560663?' + query, timeout=60) as response:
-            current = json.load(response)
-        if current and dt(current['saved_at_utc']) < dt(archive['accepted_at_utc']):
-            observed['preferred_match_already_saved'] = current['record_id']
-            ordered = [f for f in ordered if f['provider_match_id'] != 560663]
-        else:
-            ordered = [fixtures[560663]]
-    for raw in ordered:
+        fixtures = verified
+    for raw in sorted(fixtures.values(), key=lambda f: dt(f['kickoff_at_utc'])):
         mid = raw['provider_match_id']
         kickoff = dt(raw['kickoff_at_utc'])
-        if mid not in baseline or kickoff != dt(baseline[mid]['kickoff_at_utc']):
-            continue
-        if mid == 560663 and kickoff != dt('2026-12-02T19:30:00+00:00'):
+        if mid == 560663 or mid not in baseline or kickoff != dt(baseline[mid]['kickoff_at_utc']):
             continue
         eid = job_id(UpcomingFixture.model_validate_json(json.dumps(raw)))
         selected = matching(rows, f"EPL input selection match={mid} archive={archive['archive_sha256']} source=postgres ")

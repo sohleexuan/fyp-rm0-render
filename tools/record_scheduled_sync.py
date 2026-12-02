@@ -8,6 +8,7 @@ import sqlite3
 import sys
 
 MYT = timezone(timedelta(hours=8))
+FIRST_DAILY = datetime(2026, 12, 3, 10, tzinfo=MYT)
 ROOT = Path(os.environ['LOCALAPPDATA']) / 'epl-fyp-live' / 'scheduled'
 AUTOMATION = 'automation'
 
@@ -21,11 +22,12 @@ def schedule_info():
     db = Path.home() / '.codex/sqlite/codex.db'
     try:
         with sqlite3.connect(db.as_uri() + '?mode=ro', uri=True, timeout=3) as c:
-            row = c.execute('SELECT status,last_run_at,next_run_nominal_at,next_run_at,target_thread_id '
+            row = c.execute('SELECT status,last_run_at,next_run_nominal_at,next_run_at,target_thread_id,rrule '
                             'FROM automations WHERE id=?', (AUTOMATION,)).fetchone()
             if row:
                 result.update(status=row[0], last_dispatch=iso_ms(row[1]), next_planned=iso_ms(row[2]),
-                              next_dispatch_target=iso_ms(row[3]), target_chat=row[4])
+                              next_dispatch_target=iso_ms(row[3]), target_chat=row[4], recurrence=row[5],
+                              schedule_timezone='Asia/Kuala_Lumpur')
             events = c.execute('SELECT status,created_at FROM automation_runs WHERE automation_id=? '
                                'ORDER BY created_at DESC LIMIT 12', (AUTOMATION,)).fetchall()
             result['recent_run_events'] = [{'state': state, 'at': iso_ms(at)} for state, at in events]
@@ -41,15 +43,14 @@ def save(path, data):
 
 
 def scheduled_run(slot):
-    from refresh_model_archive import refresh
     planned = datetime.fromisoformat(slot)
     if planned.utcoffset() is None:
         raise ValueError('Include the scheduled time zone')
     planned = planned.astimezone(MYT)
     now = datetime.now(MYT)
-    if planned.hour not in (5, 11, 17, 23) or planned.minute != 15 or planned.second or planned.microsecond:
-        raise ValueError('Use the nominal Malaysia time from the scheduler')
-    if planned > now + timedelta(minutes=15):
+    if planned < FIRST_DAILY or planned.time() != FIRST_DAILY.time():
+        raise ValueError('Use the daily 10:00 Malaysia slot starting 3 December 2026')
+    if planned > now + timedelta(minutes=15) or now >= planned + timedelta(days=1):
         raise ValueError('This slot is not due')
     path = ROOT / planned.strftime('%Y%m%d-%H%M-MYT')
     try:
@@ -61,9 +62,8 @@ def scheduled_run(slot):
                   trigger='Codex heartbeat', scheduler=schedule_info(), state='started')
     save(path/'start.json', report)
     try:
+        from refresh_model_archive import refresh
         refresh(path, report)
-        audit = report['audit']
-        report['matched_scores'] = audit['finished'] - len(audit['missing']) - len(audit['conflicting_scores'])
         uploaded = report.get('import', {}).get('receipt', {})
         report['new_archive'] = bool(report.get('import', {}).get('http') == 200
                                      and uploaded.get('source') == 'postgres'
@@ -72,6 +72,9 @@ def scheduled_run(slot):
     except Exception as error:
         code = getattr(error, 'code', None)
         report.update(state='failed', error=code if isinstance(code, (int, str)) else type(error).__name__)
+    if 'audit' in report:
+        audit = report['audit']
+        report['matched_scores'] = audit['finished'] - len(audit['missing']) - len(audit['conflicting_scores'])
     report['finished_at'] = datetime.now(MYT).isoformat()
     save(path/'receipt.json', report)
     print(path/'receipt.json', report['state'])
