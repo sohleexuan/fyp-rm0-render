@@ -92,6 +92,12 @@ def inspect(slot):
         rec = store.execution(eid)
         if not rec:
             item['worker'] = matching(rows, f'Scheduled EPL match {mid} ')[-1:]
+            if selected and item['worker']:
+                entry = item['worker'][0]
+                reason = re.search(r'kickoff=(\S+) state=missing_inputs reason=(UNVERIFIED_MODEL_INPUTS:\S+)',
+                                   entry['message'])
+                if reason and dt(reason[1]) == kickoff and dt(entry['timestamp']) >= dt(selected[0]['timestamp']):
+                    item.update(phase='missing_inputs', reason=reason[2])
             continue
         rid = str(rec['record_id'])
         admission = matching(rows, f'Scheduled EPL admission match={mid} execution={eid} record={rid} ')

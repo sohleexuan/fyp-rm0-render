@@ -51,6 +51,7 @@ def main():
         start = read(directory/'start.json')
         receipt = read(directory/'receipt.json')
         proof = read(directory/'after-scan.json') or read(directory/'public-proof.json')
+        guests = read(directory/'guest-status.json')
         event = past.get(key, {}).get('timer_dispatch_at') or observed_dispatch(
             planned, start, [start.get('scheduler', {}), scheduler])
         if start:
@@ -67,7 +68,8 @@ def main():
             state = 'no_timer_start_observed'
         slots.append(dict(planned_at=key, timer_dispatch_at=event, state=state,
                           collector_started_at=start.get('collector_started_at'), receipt=receipt,
-                          publication=proof, evidence_directory=str(directory) if directory.exists() else None))
+                          publication=proof, guest_checks=guests or [],
+                          evidence_directory=str(directory) if directory.exists() else None))
         planned += timedelta(days=1)
     signed = old['signed_commissioning_run']
     before = sorted(RUNTIME.glob('560663-before-timer-*.json'))
@@ -107,7 +109,7 @@ def main():
                       f"accepted {local(a['receipt']['accepted_at_utc'])}. SHA-256 {a['receipt']['archive_sha256']}."
                       if a else 'awaiting a new signed collection accepted by Render.'))
     p = evidence['first_publication']
-    doc.add_paragraph('First public pre-match forecast: ' + (f"fixture {p['match_id']}, execution "
+    doc.add_paragraph('First new public forecast traced to a daily upload: ' + (f"fixture {p['match_id']}, execution "
                       f"{p['execution_id']}, record {p['record_id']}. The model completed at {local(p['completed'])}, "
                       f"the database saved it at {local(p['saved'])} and kickoff was scheduled for "
                       f"{local(p['kickoff'])}. Later scan result: {p['phase'].replace('_', ' ')}." if p
@@ -128,6 +130,15 @@ def main():
             missing = [str(m['match_id']) for m in r['audit']['missing']]
             if missing:
                 details += '. Missing: ' + ', '.join(missing)
+        if r.get('new_archive'):
+            archive = r['import']['receipt']
+            details += '. Render accepted the signed archive at ' + local(archive['accepted_at_utc'])
+        guests = s.get('guest_checks', [])
+        if guests:
+            existing = sum(x['saved_before_today_import'] for x in guests)
+            available = sum(x['public'] for x in guests)
+            details += (f'. Anonymous browser checks found {available} public records for {len(guests)} fixtures. '
+                        f'{existing} records predated this import')
         doc.add_paragraph(local(s['planned_at']) + ' — ' + details + '.')
     dest = OUTPUT/'Scheduled acceptance.docx'
     temporary = dest.with_suffix('.tmp.docx')
