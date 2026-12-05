@@ -24,7 +24,7 @@ from conftest import LocalDatabase
 from archive_flow_support import ARCHIVE_REPLAY_UTC, RetainedProvider, csv_from_payload, response_capture, set_replay_clock
 from fyp_replay_api import source_archive, upcoming
 from fyp_replay_api.admin_auth import COOKIE_NAME, hash_password
-from fyp_replay_api.development_history_db import PreviewStore
+from fyp_replay_api.development_history_db import HistoryError, PreviewStore
 from fyp_replay_api.provider_input import digest
 from fyp_replay_api.strict_history import StrictFixtureSelection, StrictFixtureSource
 
@@ -51,6 +51,11 @@ class Clock:
         self.tick += duration.total_seconds()
         self.instant += duration
         set_replay_clock(self.database, self.instant)
+
+
+class UnavailableDatabase:
+    def connect(self):
+        raise HistoryError('HISTORY_DATABASE_UNAVAILABLE')
 
 
 class OfflineProvider(RetainedProvider):
@@ -91,12 +96,31 @@ def build_app(database, state_directory, mode, match_id, strict):
     source_archive.ArchivedSeasonClient = OfflineArchivedClient
     upcoming.FootballDataClient = lambda *args, **kwargs: provider
     upcoming.utc_now = clock.now
-    cloud_app.configured_store = lambda: PreviewStore(database)
+    hosted_database = UnavailableDatabase() if mode == 'outage' else database
+    cloud_app.configured_store = lambda: PreviewStore(hosted_database)
     if strict:
         from fyp_replay_api import strict_release_config
 
         def forecast_evidence(_fixture):
             raise AssertionError('Schedule reads and refreshes must not use forecast evidence')
+
+        if mode == 'outage':
+            from fyp_replay_api.collected_history import CollectedHistorySource
+            from fyp_replay_api.strict_season_archive import StrictSeasonArchives
+
+            class OfflineCollectedSource(CollectedHistorySource):
+                def __init__(self):
+                    pass
+
+                __call__ = staticmethod(forecast_evidence)
+
+            # Simulate an installed bundle without depending on external release files.
+            # Keep the real archive reader and let the database boundary fail.
+            def archive_with_installed_bundle(self, strict, database, cache):
+                self.database = database
+
+            StrictSeasonArchives.__init__ = archive_with_installed_bundle
+            forecast_evidence = OfflineCollectedSource()
 
         binding = StrictFixtureSelection(forecast_evidence, clock.now())
         strict_release_config.configured_strict_source = lambda: StrictFixtureSource({match_id: binding})
@@ -125,6 +149,20 @@ def capture_state(app, client, provider, match_id):
         local_cache_exists=(service.results.directory / 'season-2502.json').is_file())
 
 
+def capture_outage(app, client, provider, match_id):
+    listing = client.get('/api/v1/upcoming-fixtures')
+    assert listing.status_code == 200, listing.text
+    preparation = client.get(f'/api/v1/upcoming-fixtures/{match_id}/preparation')
+    assert preparation.status_code == 200, preparation.text
+    schedule = app.state.upcoming_service
+    entry = schedule.results._load(schedule.anchor)
+    fixture = next(item for item in entry['payload']['matches'] if item['id'] == match_id)
+    public = client.get(f'/api/v1/saved-predictions/by-fixture/{match_id}', params={'kickoff': fixture['utcDate']})
+    return dict(health=client.get('/healthz').json(), upcoming=listing.json(), preparation=preparation.json(),
+                entry=entry, public_status=public.status_code, public_body=public.json(),
+                provider_calls=provider.request_count, csv_calls=provider.csv_calls)
+
+
 def main():
     config = json.loads(Path(sys.argv[1]).read_text(encoding='utf-8'))
     database = LocalDatabase(**config['database'])
@@ -139,6 +177,11 @@ def main():
     output = dict(pid=os.getpid(), mode=config['mode'], initial_state_directory_empty=True)
     with TestClient(app, base_url=ORIGIN) as client:
         assert client.get('/').status_code == 200
+        if config['mode'] == 'outage':
+            output['outage'] = capture_outage(app, client, provider, match_id)
+            assert output['outage']['entry'] == packaged
+            Path(config['output']).write_text(json.dumps(output), encoding='utf-8')
+            return
         initial = capture_state(app, client, provider, match_id)
         output['initial'] = initial
         assert initial['provider_calls'] == initial['csv_calls'] == 0

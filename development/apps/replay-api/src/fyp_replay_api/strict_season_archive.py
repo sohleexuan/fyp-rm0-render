@@ -11,6 +11,7 @@ from threading import Lock
 from zipfile import BadZipFile, ZipFile, ZIP_DEFLATED, ZIP_STORED
 
 from .collected_history import _ArchivedSeasonListing, _accepted, _make_document
+from .development_history_db import HistoryError
 from .saved_shap_binding import strict_json
 from .season_collection_pool import ROLES, _read_cycle
 from .source_archive import SourceArchiveError, _canonical, _digest, _require, _utc
@@ -236,7 +237,15 @@ class SeasonArchiveSchedule:
 
     def fixtures(self, query=''):
         view = self.fallback.cached_fixtures(query)
-        current = self.service.current()
+        try:
+            current = self.service.current()
+        except HistoryError as error:
+            if error.code != 'HISTORY_DATABASE_UNAVAILABLE':
+                raise
+            return view.model_copy(update={
+                'state': 'stale' if view.items else 'unavailable',
+                'issue': 'SCHEDULE_SNAPSHOT_READ_FAILED',
+            })
         observed = _utc(current.status['observed_at_utc'])
         if view.state != 'unavailable' and view.retrieved_at_utc and view.retrieved_at_utc >= observed:
             return view

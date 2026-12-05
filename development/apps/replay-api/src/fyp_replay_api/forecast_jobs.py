@@ -105,6 +105,9 @@ class ForecastJobs:
     @contextmanager
     def claim(self, mid):
         with self.history.store.database.connect() as c:
+            # The job runs on separate connections. Keep this transaction's lock
+            # through input verification, model execution, saving and admission.
+            c.execute("SET LOCAL idle_in_transaction_session_timeout = '15min'")
             yield c.execute(
                 "SELECT pg_try_advisory_xact_lock(%s,%s)", (1162886193, mid)
             ).fetchone()[0]
@@ -204,7 +207,8 @@ class ForecastJobs:
             return listing, [
                 f
                 for f in listing.items
-                if f.competition_code == "PL"
+                if listing.issue != "SCHEDULE_SNAPSHOT_READ_FAILED"
+                and f.competition_code == "PL"
                 and f.status == "TIMED"
                 and f.kickoff_at_utc
                 and now < f.kickoff_at_utc <= now + timedelta(hours=72)

@@ -55,6 +55,19 @@ def test_full_hosted_refresh_and_fresh_process_restore_only_the_last_accepted_sc
     assert second['expired']['entry'] == accepted
 
 
+def test_hosted_guest_routes_fail_gracefully_during_database_outage(pg_database, tmp_path):
+    state = service_process(pg_database, tmp_path / 'outage', 'outage', strict=True)['outage']
+    assert state['health'] == {'status': 'ok'}
+    assert state['upcoming']['state'] in ('stale', 'unavailable')
+    assert state['upcoming']['issue'] == 'SCHEDULE_SNAPSHOT_READ_FAILED'
+    assert state['preparation']['checks']['schedule']['status'] != 'passed'
+    assert state['preparation']['snapshot_checks_passed'] is False
+    assert state['preparation']['can_prepare_strict_inputs'] is False
+    assert state['public_status'] == 503
+    assert state['public_body'] == {'error': 'PUBLIC_RECORD_UNAVAILABLE'}
+    assert state['provider_calls'] == state['csv_calls'] == 0
+
+
 def test_packed_schedule_export_preserves_accepted_inputs(pg_database, tmp_path, monkeypatch):
     from datetime import date
     from types import SimpleNamespace

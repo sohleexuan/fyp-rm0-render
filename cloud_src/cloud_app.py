@@ -7,6 +7,7 @@ factory composition policy. Outputs retain their original development scope.
 from contextlib import asynccontextmanager
 import hashlib
 import json
+import logging
 import os
 from pathlib import Path
 import shutil
@@ -410,7 +411,7 @@ def create_app():
         schedule = strict.offline_schedule(clock=utc_now)
     else:
         original_cache = DEVELOPMENT / config.value['schedule_cache']
-        from cloud_schedule import PostgresScheduleSnapshots
+        from cloud_schedule import PostgresScheduleSnapshots, ScheduleSnapshotError
         from fyp_replay_api.source_archive import ArchivedSeasonClient, PostgresSourceArchive
 
         snapshots = PostgresScheduleSnapshots(history_store.database, clock=utc_now)
@@ -422,7 +423,11 @@ def create_app():
         results = CurrentSeasonResults(client, schedule_directory, utc_now, refresh_on_read=False,
                                        snapshot_store=snapshots)
         # Only the separately recorded accepted inventory can replace the packaged fallback.
-        capture = snapshots.latest(2502, now=utc_now(), aliases=results.aliases)
+        try:
+            capture = snapshots.latest(2502, now=utc_now(), aliases=results.aliases)
+        except ScheduleSnapshotError as error:
+            logging.getLogger('uvicorn.error').warning('Cached schedule fallback at startup (%s)', error)
+            capture = None
         if capture is None:
             capture = json.loads((original_cache / 'season-2502.json').read_bytes())
             log = schedule_directory / 'fetch-log.jsonl'

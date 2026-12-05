@@ -248,3 +248,24 @@ def test_new_archive_rescans_missing_fixture_without_manual_retry(caplog):
         jobs.tick()
     assert 'previously_available=101' in caplog.text
     assert calls == [(101, False)]
+
+def test_scheduled_claim_outlasts_the_database_idle_default(pg_database):
+    from time import sleep
+    from types import SimpleNamespace
+
+    def connect_with_short_idle_timeout():
+        connection = pg_database.connect()
+        connection.execute("SET idle_in_transaction_session_timeout = '300ms'")
+        connection.commit()
+        return connection
+
+    database = SimpleNamespace(connect=connect_with_short_idle_timeout)
+    history = SimpleNamespace(store=SimpleNamespace(database=database))
+    jobs = ForecastJobs(None, None, history, None, enabled=True)
+    with jobs.claim(560681) as acquired:
+        assert acquired
+        sleep(0.6)
+        with jobs.claim(560681) as duplicate:
+            assert not duplicate
+    with jobs.claim(560681) as reacquired:
+        assert reacquired
