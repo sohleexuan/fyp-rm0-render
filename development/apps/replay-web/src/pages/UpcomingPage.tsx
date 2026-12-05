@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { CONDITION_REASONS, getUpcoming, localKickoff, searchTeams, utcLabel } from '../api/upcoming';
+import { CONDITION_REASONS, UPCOMING_ISSUES, getUpcoming, localKickoff, searchTeams, utcLabel } from '../api/upcoming';
 import type { UpcomingResponse } from '../api/upcoming';
 import { providerFavouriteKey, useFavourites } from '../hooks/useFavourites';
 import { MatchPrediction } from '../components/MatchPrediction';
@@ -7,10 +7,9 @@ import { MatchLineups } from '../components/LeagueTeams';
 import { PredictionPreparation } from '../components/PredictionPreparation';
 import { fixtureSelectionKey } from '../api/prediction-preparation';
 import { DevelopmentPreview } from '../components/DevelopmentPreview';
-import { CURRENT_ISSUES } from '../api/current-season';
 
 const ISSUES: Record<string, string> = {
-  ...CURRENT_ISSUES,
+  ...UPCOMING_ISSUES,
   MISSING_CREDENTIALS: 'The fixtures provider is not configured on the server.',
   AUTHENTICATION_FAILED: 'The fixtures provider rejected the server credentials.',
   RATE_LIMITED: 'The fixtures provider rate limit was reached. Updates are delayed.',

@@ -1,5 +1,10 @@
 import { CURRENT_ISSUES } from './current-season';
 
+export const UPCOMING_ISSUES = {
+  ...CURRENT_ISSUES,
+  SCHEDULE_SNAPSHOT_READ_FAILED: 'The latest fixture update is temporarily unavailable.',
+};
+
 export interface UpcomingTeam {
   provider_id: number; name: string; short_name: string | null; canonical_team_id: string | null;
   mapping_status: 'mapped' | 'unknown' | 'ambiguous'; provider_updated_at_utc: string | null;
@@ -77,7 +82,7 @@ export function parseUpcoming(value: unknown): UpcomingResponse {
   const data = object(value);
   ensure(data.schema_version === 'upcoming-fixtures-v1' && data.source === 'football-data.org');
   ensure(['available', 'empty', 'stale', 'unavailable'].includes(data.state as string));
-  ensure(data.issue === null || typeof data.issue === 'string' && Object.hasOwn(CURRENT_ISSUES, data.issue));
+  ensure(data.issue === null || typeof data.issue === 'string' && Object.hasOwn(UPCOMING_ISSUES, data.issue));
   timestamp(data.retrieved_at_utc); timestamp(data.checked_at_utc, false);
   ensure(data.schedule_mode === undefined || data.schedule_mode === 'provider' || data.schedule_mode === 'archive');
   if (data.schedule_mode === 'archive') ensure(data.next_refresh_at_utc === null);

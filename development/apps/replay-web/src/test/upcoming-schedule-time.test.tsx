@@ -54,3 +54,10 @@ it('shows the accepted source timestamp and refresh eligibility for provider sch
   expect(status.getByText('Viewed at').querySelector('time')).toHaveAttribute('datetime', laterView);
   expect(status.getByText(/Next provider refresh eligible/)).toBeInTheDocument();
 });
+
+it('shows the cached schedule warning when the database is unavailable', async () => {
+  stubSchedule({...response('provider', laterView), state: 'stale', issue: 'SCHEDULE_SNAPSHOT_READ_FAILED'});
+  render(<UpcomingPage/>);
+  await screen.findByText('The latest fixture update is temporarily unavailable.');
+  expect(screen.getByRole('button', {name: 'Refresh fixtures'})).toBeEnabled();
+});
