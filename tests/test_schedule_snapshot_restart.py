@@ -55,11 +55,12 @@ def test_full_hosted_refresh_and_fresh_process_restore_only_the_last_accepted_sc
     assert second['expired']['entry'] == accepted
 
 
-def test_packed_schedule_export_preserves_accepted_inputs(pg_database, tmp_path):
+def test_packed_schedule_export_preserves_accepted_inputs(pg_database, tmp_path, monkeypatch):
     from datetime import date
     from types import SimpleNamespace
     from fyp_replay_api.archive_freshness import accepted_entries
     from fyp_replay_api.fixture_archive_preparation import _export_local_schedule
+    from fyp_replay_api import schedule_export_codec
     from fyp_replay_api.schedule_export_codec import unpack_document
     from fyp_replay_api.source_archive import _canonical, _digest
     from fyp_replay_api.upcoming import load_aliases
@@ -84,3 +85,6 @@ def test_packed_schedule_export_preserves_accepted_inputs(pg_database, tmp_path)
         rows, covered = accepted_entries(packed, fixture, cutoff, load_aliases(), compact=compact)
         assert rows and covered
         assert (rows, covered) == accepted_entries(legacy, fixture, cutoff, load_aliases(), compact=compact)
+        with monkeypatch.context() as patch:
+            patch.setattr(schedule_export_codec, 'LEGACY_STREAM_THRESHOLD', 0)
+            assert (rows, covered) == accepted_entries(legacy, fixture, cutoff, load_aliases(), compact=compact)

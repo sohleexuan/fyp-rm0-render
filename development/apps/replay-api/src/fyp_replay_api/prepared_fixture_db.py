@@ -1,6 +1,7 @@
 """Retain approved fixture inputs in PostgreSQL and materialize verified read caches."""
 import hashlib
 import re
+from shutil import copyfile
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
@@ -37,7 +38,10 @@ def save_preparation(db, identity, directory):
 
 
 def _verify_files(directory, files):
-    actual = {name: hashlib.sha256(path.read_bytes()).hexdigest() for name, path in _files(directory)}
+    actual = {}
+    for name, path in _files(directory):
+        with path.open('rb') as stream:
+            actual[name] = hashlib.file_digest(stream, 'sha256').hexdigest()
     _require(actual == files, 'STRICT_PREPARATION_RECEIPT_MISMATCH')
 
 
@@ -61,23 +65,43 @@ def restore_preparation(database, identity, destination):
         if destination.is_dir():
             _verify_files(destination, files)
             return True
-        rows = db.execute('''SELECT sha256,body FROM fr3_preview.strict_preparation_files
-                             WHERE sha256 = ANY(%s)''', (list(set(files.values())),)).fetchall()
-    bodies = dict(rows)
-    _require(bodies.keys() == set(files.values()) and
-             all(hashlib.sha256(body).hexdigest() == sha for sha, body in bodies.items()),
-             'STRICT_PREPARATION_RECEIPT_MISMATCH')
-    destination.parent.mkdir(parents=True, exist_ok=True)
-    with TemporaryDirectory(dir=destination.parent, prefix='restore-') as temp:
-        staging = Path(temp) / 'receipt'
-        for name, sha in files.items():
-            path = staging / name
-            path.parent.mkdir(parents=True, exist_ok=True)
-            path.write_bytes(bodies[sha])
-        try:
-            staging.rename(destination)
-        except OSError:
-            if not destination.is_dir():
-                raise
-            _verify_files(destination, files)
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        with TemporaryDirectory(dir=destination.parent, prefix='restore-') as temp:
+            staging = Path(temp) / 'receipt'
+            _restore_files(db, files, staging)
+            try:
+                staging.rename(destination)
+            except OSError:
+                if not destination.is_dir():
+                    raise
+                _verify_files(destination, files)
     return True
+
+
+def _restore_files(db, files, staging):
+    paths = {}
+    for name, sha in files.items():
+        paths.setdefault(sha, []).append(staging / name)
+    sizes = dict(db.execute("""SELECT sha256,octet_length(body)
+        FROM fr3_preview.strict_preparation_files WHERE sha256 = ANY(%s)""", (list(paths),)))
+    _require(sizes.keys() == paths.keys(), 'STRICT_PREPARATION_RECEIPT_MISMATCH')
+    # Request binary bytea slices. A legacy ledger may exceed 100 MB and the
+    # application connection enforces a short per-statement timeout.
+    chunk_size = 4 * 1024 * 1024
+    for sha, (first, *copies) in paths.items():
+        first.parent.mkdir(parents=True, exist_ok=True)
+        digest = hashlib.sha256()
+        with db.cursor(binary=True) as cursor, first.open('xb') as output:
+            for pos in range(0, sizes[sha], chunk_size):
+                cursor.execute("""SELECT substring(body FROM %s FOR %s)
+                    FROM fr3_preview.strict_preparation_files WHERE sha256=%s""",
+                    (pos + 1, chunk_size, sha))
+                row = cursor.fetchone()
+                _require(row and len(row[0]) == min(chunk_size, sizes[sha] - pos),
+                         'STRICT_PREPARATION_RECEIPT_MISMATCH')
+                output.write(row[0])
+                digest.update(row[0])
+        _require(digest.hexdigest() == sha, 'STRICT_PREPARATION_RECEIPT_MISMATCH')
+        for other in copies:
+            other.parent.mkdir(parents=True, exist_ok=True)
+            copyfile(first, other)

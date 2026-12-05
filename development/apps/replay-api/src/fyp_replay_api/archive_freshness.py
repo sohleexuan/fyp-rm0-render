@@ -1,7 +1,6 @@
 """Compare verified local source bytes with revisions in a server-supplied accepted inventory."""
 import csv
 from dataclasses import asdict, replace
-import hashlib
 import json
 import sqlite3
 
@@ -17,7 +16,7 @@ from .source_archive import (
     API_SOURCE, CSV_SOURCE, _canonical, _csv_match_rows, _csv_score, _digest, _document, _receipt_times, _require, _utc, _uuid,
     validate_capture,
 )
-from .schedule_export_codec import PACKED_VERSION, unpack_document
+from .schedule_export_codec import read_export, unpack_document
 from .strict_score_archive import INITIAL_API, INITIAL_CSV
 from .upcoming import ProviderFailure, load_aliases, team
 
@@ -26,16 +25,12 @@ def accepted_entries(path, fixture, cutoff, aliases, *, compact=False):
     """Verify the local export of accepted rows against their original paired database captures."""
     if path is None:
         return [], False
-    raw_export = path.read_bytes()
-    ledger = json.loads(raw_export)
     exported = json.loads(path.with_name('export-receipt.json').read_bytes())
+    ledger, packed = read_export(path, exported)
     row_index = [{key: value for key, value in row.items() if key != 'entry'}
                  for row in ledger['snapshots']]
-    packed = exported['schema_version'] == PACKED_VERSION
-    _require((packed or exported['schema_version'] == 'accepted-schedule-export-receipt-v1')
-             and exported['season_id'] == ledger['season_id']
+    _require(exported['season_id'] == ledger['season_id']
              and exported['complete_through_utc'] == ledger['complete_through_utc']
-             and exported['export_sha256'] == hashlib.sha256(raw_export).hexdigest()
              and exported['accepted_count'] == len(row_index)
              and exported['capture_count'] == len(ledger['captures'])
              and exported['accepted_rows'] == row_index, 'FRESHNESS_EXPORT_RECEIPT_INVALID')

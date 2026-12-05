@@ -69,6 +69,7 @@ def main():
         slots.append(dict(planned_at=key, timer_dispatch_at=event, state=state,
                           collector_started_at=start.get('collector_started_at'), receipt=receipt,
                           publication=proof, guest_checks=guests or [],
+                          runtime_observations=read(directory/'runtime-observations.json').get('observations', []),
                           evidence_directory=str(directory) if directory.exists() else None))
         planned += timedelta(days=1)
     signed = old['signed_commissioning_run']
@@ -140,6 +141,8 @@ def main():
             details += (f'. Anonymous browser checks found {available} public records for {len(guests)} fixtures. '
                         f'{existing} records predated this import')
         doc.add_paragraph(local(s['planned_at']) + ' — ' + details + '.')
+        for observation in s.get('runtime_observations', []):
+            doc.add_paragraph(observation['summary'])
     dest = OUTPUT/'Scheduled acceptance.docx'
     temporary = dest.with_suffix('.tmp.docx')
     doc.save(temporary)
