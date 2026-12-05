@@ -6,6 +6,7 @@ from pathlib import Path
 
 from .collected_history import CollectedHistorySource, _accepted, accept_collection
 from .completed_score_archive import archived_cutoff_inventory
+from .schedule_export_codec import PACKED_VERSION, pack_document
 from .freshness_policy import activate_policy
 from .season_collection_pool import retain_cycle, select_cycle
 from .source_archive import _canonical, _digest, _fixture_info, _require, _utc
@@ -47,14 +48,16 @@ def _export_local_schedule(database, fixture, directory):
         db.execute('SET TRANSACTION ISOLATION LEVEL READ COMMITTED READ ONLY')
         db.execute('SELECT pg_advisory_xact_lock(hashtext(%s))', ('fyp_accepted_schedule:' + str(season_id),))
         cutoff, database_name = db.execute('SELECT clock_timestamp(), current_database()').fetchone()
-        rows = db.execute('''SELECT snapshot_id, acceptance_order, api_capture_id, content_sha256,
+        rows = db.cursor(name='export_accepted_schedule')
+        rows.itersize = 2
+        rows.execute('''SELECT snapshot_id, acceptance_order, api_capture_id, content_sha256,
                                     accepted_at, entry FROM fr3_preview.accepted_schedule_snapshots
                              WHERE season_id=%s AND accepted_at<=%s ORDER BY acceptance_order''',
-                          (season_id, cutoff)).fetchall()
+                          (season_id, cutoff))
         snapshots, captures = [], {}
         for row_id, order, api_id, sha, stamp, entry in rows:
             snapshots.append(dict(snapshot_id=str(row_id), acceptance_order=order, api_capture_id=str(api_id),
-                                  content_sha256=sha, accepted_at_utc=stamp.isoformat(), entry=entry))
+                                  content_sha256=sha, accepted_at_utc=stamp.isoformat(), entry=pack_document(entry)))
             for receipt in entry['source_captures']:
                 cid = receipt['capture_id']
                 if cid not in captures:
@@ -63,14 +66,14 @@ def _export_local_schedule(database, fixture, directory):
                     _require(original is not None, 'FRESHNESS_CAPTURE_RECEIPT_INVALID')
                     digest, ingested, document = original
                     captures[cid] = dict(content_sha256=digest, ingested_at_utc=ingested.isoformat(),
-                                         document=document)
+                                         document=pack_document(document))
         verified, = db.execute('SELECT clock_timestamp()').fetchone()
     ledger = dict(season_id=season_id, complete_through_utc=cutoff.isoformat(), snapshots=snapshots, captures=captures)
     sha = _write(directory / 'accepted-schedules.json', ledger)
-    receipt = dict(schema_version='accepted-schedule-export-receipt-v1', season_id=season_id,
+    receipt = dict(schema_version=PACKED_VERSION, season_id=season_id,
                    complete_through_utc=cutoff.isoformat(), verified_at_utc=verified.isoformat(), database=database_name,
                    transaction='read committed, read only, season writer lock', export_sha256=sha,
-                   accepted_count=len(rows), capture_count=len(captures),
+                   accepted_count=len(snapshots), capture_count=len(captures),
                    accepted_rows=[{k:v for k,v in row.items() if k != 'entry'} for row in snapshots])
     _write(directory / 'export-receipt.json', receipt)
     return cutoff

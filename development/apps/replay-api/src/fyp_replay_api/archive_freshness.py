@@ -14,14 +14,15 @@ from .completion_ledger import read_completion_ledger
 from .freshness import FreshnessEvidence, FreshnessItemEvidence, FreshnessRevision, ITEM_GROUPS
 from .freshness_policy import review_policy
 from .source_archive import (
-    API_SOURCE, CSV_SOURCE, _csv_match_rows, _csv_score, _digest, _document, _receipt_times, _require, _utc, _uuid,
+    API_SOURCE, CSV_SOURCE, _canonical, _csv_match_rows, _csv_score, _digest, _document, _receipt_times, _require, _utc, _uuid,
     validate_capture,
 )
+from .schedule_export_codec import PACKED_VERSION, unpack_document
 from .strict_score_archive import INITIAL_API, INITIAL_CSV
 from .upcoming import ProviderFailure, load_aliases, team
 
 
-def accepted_entries(path, fixture, cutoff, aliases):
+def accepted_entries(path, fixture, cutoff, aliases, *, compact=False):
     """Verify the local export of accepted rows against their original paired database captures."""
     if path is None:
         return [], False
@@ -30,7 +31,8 @@ def accepted_entries(path, fixture, cutoff, aliases):
     exported = json.loads(path.with_name('export-receipt.json').read_bytes())
     row_index = [{key: value for key, value in row.items() if key != 'entry'}
                  for row in ledger['snapshots']]
-    _require(exported['schema_version'] == 'accepted-schedule-export-receipt-v1'
+    packed = exported['schema_version'] == PACKED_VERSION
+    _require((packed or exported['schema_version'] == 'accepted-schedule-export-receipt-v1')
              and exported['season_id'] == ledger['season_id']
              and exported['complete_through_utc'] == ledger['complete_through_utc']
              and exported['export_sha256'] == hashlib.sha256(raw_export).hexdigest()
@@ -52,7 +54,7 @@ def accepted_entries(path, fixture, cutoff, aliases):
         ids.add(row['snapshot_id'])
         accepted = _utc(row['accepted_at_utc'])
         _require(accepted <= through, 'FRESHNESS_ACCEPTANCE_TIME_INVALID')
-        entry = row['entry']
+        entry = unpack_document(row['entry']) if packed else row['entry']
         referenced.update(c['capture_id'] for c in entry['source_captures'])
         if accepted > cutoff:
             continue
@@ -68,7 +70,7 @@ def accepted_entries(path, fixture, cutoff, aliases):
                      'FRESHNESS_CAPTURE_RECEIPT_INVALID')
             try:
                 saved = ledger['captures'][capture_id]
-                document = saved['document']
+                document = unpack_document(saved['document']) if packed else saved['document']
                 _require(_digest(document) == saved['content_sha256'] and _document(receipt) == document
                          and _utc(saved['ingested_at_utc']) == _utc(receipt['database_ingested_at_utc'])
                          and document['capture_id'] == capture_id
@@ -84,6 +86,18 @@ def accepted_entries(path, fixture, cutoff, aliases):
         _require(api['capture_id'] == row['api_capture_id'] and json.loads(raw) == entry['payload']
                  and _utc(api['response_received_at_utc']) == _utc(entry['record']['fetched_at_utc']),
                  'FRESHNESS_SCHEDULE_CAPTURE_MISMATCH')
+        if compact:
+            # The full entry has been verified against its snapshot digest. Retain
+            # only the data used by projections and by the change report.
+            row = {**row, 'entry': _canonical(entry['payload'])}
+            captures = {
+                name: ({k: cap[0][k] for k in ('capture_id', 'response_received_at_utc',
+                                                 'database_ingested_at_utc', 'raw_sha256')},
+                       cap[1] if name == CSV_SOURCE else None) if cap else None
+                for name, cap in captures.items()
+            }
+        elif packed:
+            row = {**row, 'entry': entry}
         selected.append((order, accepted, row, captures))
     _require(set(ledger['captures']) == referenced, 'FRESHNESS_CAPTURE_SET_MISMATCH')
     selected.sort(key=lambda item: item[0])
@@ -177,9 +191,9 @@ def inspect_archive_freshness(source, fixture, snapshot, *, selected_inventory_a
     schedule_items = tuple(baseline)
     reasons = dict.fromkeys(ITEM_GROUPS, 'FRESHNESS_ACCEPTED_REVISIONS_UNVERIFIED')
     try:
-        entries, ledger_complete = accepted_entries(source.accepted_schedules, fixture, cutoff, aliases)
+        entries, ledger_complete = accepted_entries(source.accepted_schedules, fixture, cutoff, aliases, compact=True)
         if release_schedules is not None:
-            archived, _ = accepted_entries(release_schedules, fixture, cutoff, aliases)
+            archived, _ = accepted_entries(release_schedules, fixture, cutoff, aliases, compact=True)
             # The bundle is an immutable baseline. The application's writable schedule
             # database records additional acceptances after that baseline is installed.
             by_id = {r[2]['snapshot_id']: r for r in archived}
@@ -215,7 +229,7 @@ def inspect_archive_freshness(source, fixture, snapshot, *, selected_inventory_a
     changes = []
     latest = {item: {} for item in ITEM_GROUPS}
     for sequence, (order, accepted, row, captures) in enumerate(entries, start=1):
-        payload = row['entry']['payload']
+        payload = json.loads(row['entry'])
         csv_capture = captures.get(CSV_SOURCE)
         values = projections(payload, csv_capture[1] if csv_capture else None, fixture, aliases, inventory_cutoff, provider_only)
         current_rows = {m['id']: m for m in payload['matches']}

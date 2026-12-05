@@ -53,3 +53,34 @@ def test_full_hosted_refresh_and_fresh_process_restore_only_the_last_accepted_sc
     assert captured_digests[-1] != accepted_digest
     assert second['expired']['upcoming']['state'] == 'stale'
     assert second['expired']['entry'] == accepted
+
+
+def test_packed_schedule_export_preserves_accepted_inputs(pg_database, tmp_path):
+    from datetime import date
+    from types import SimpleNamespace
+    from fyp_replay_api.archive_freshness import accepted_entries
+    from fyp_replay_api.fixture_archive_preparation import _export_local_schedule
+    from fyp_replay_api.schedule_export_codec import unpack_document
+    from fyp_replay_api.source_archive import _canonical, _digest
+    from fyp_replay_api.upcoming import load_aliases
+
+    service_process(pg_database, tmp_path / 'seed', 'refresh')
+    fixture = SimpleNamespace(season_id=2502, season_start_date=date(2026, 8, 21),
+                              season_end_date=date(2027, 5, 30), season_label='2026/27')
+    cutoff = _export_local_schedule(pg_database, fixture, tmp_path)
+    packed = tmp_path / 'accepted-schedules.json'
+    ledger = json.loads(packed.read_bytes())
+    for row in ledger['snapshots']:
+        row['entry'] = unpack_document(row['entry'])
+    for cap in ledger['captures'].values():
+        cap['document'] = unpack_document(cap['document'])
+    legacy = tmp_path / 'legacy' / packed.name
+    legacy.parent.mkdir()
+    legacy.write_bytes(_canonical(ledger))
+    receipt = json.loads(packed.with_name('export-receipt.json').read_bytes())
+    receipt.update(schema_version='accepted-schedule-export-receipt-v1', export_sha256=_digest(ledger))
+    legacy.with_name('export-receipt.json').write_bytes(_canonical(receipt))
+    for compact in (False, True):
+        rows, covered = accepted_entries(packed, fixture, cutoff, load_aliases(), compact=compact)
+        assert rows and covered
+        assert (rows, covered) == accepted_entries(legacy, fixture, cutoff, load_aliases(), compact=compact)
