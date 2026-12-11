@@ -18,7 +18,8 @@ def test_archive_import_requires_explicit_bounded_same_origin_admin_upload(monke
     app.state.auth = SimpleNamespace(settings=SimpleNamespace(frontend_origin=origin), sessions=sessions)
     imports = []
 
-    def accept(data):
+    def accept(data, *, verifier=None):
+        assert verifier is None
         if data == b'bad':
             raise SourceArchiveError('SOURCE_CAPTURE_PROOF_UNTRUSTED')
         imports.append(data)
@@ -61,11 +62,12 @@ def test_enrolled_collector_import_checks_signature_body_and_time():
     key = Ed25519PrivateKey.generate()
     calls = []
     wakes = []
-    def accept(raw):
-        calls.append(raw)
+    second_key = Ed25519PrivateKey.generate()
+    def accept(raw, *, verifier):
+        calls.append((raw, verifier.key.public_bytes_raw()))
         return {'already_accepted': len(calls) > 1}
     app.state.season_archives = SimpleNamespace(
-        base=SimpleNamespace(verifier=SimpleNamespace(key=key.public_key())), import_archive=accept)
+        verifiers=[SimpleNamespace(key=k.public_key()) for k in (key, second_key)], import_archive=accept)
     app.state.forecast_jobs = SimpleNamespace(archive_accepted=lambda: wakes.append(True))
     url = '/api/v1/admin/strict-collections/collector'
     raw = b'collection'
@@ -81,6 +83,6 @@ def test_enrolled_collector_import_checks_signature_body_and_time():
         assert client.post(url, content=raw, headers=headers(now, Ed25519PrivateKey.generate())).status_code == 403
         assert client.post(url, content=b'changed', headers=headers(now, key)).status_code == 400
         assert not calls and not wakes
-        for _ in range(2):
-            assert client.post(url, content=raw, headers=headers(now, key)).status_code == 200
-        assert calls == [raw, raw] and wakes == [True]
+        for signer in (key, second_key):
+            assert client.post(url, content=raw, headers=headers(now, signer)).status_code == 200
+        assert calls == [(raw, k.public_key().public_bytes_raw()) for k in (key, second_key)] and wakes == [True]

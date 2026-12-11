@@ -106,6 +106,10 @@ def _refresh(cycle, records, payload, fixture, base, pool, at, *, refresh_schedu
     refresh_schedule = refresh_schedule or any(
         _utc(row['utcDate']) < boundary and _utc(row['utcDate']) <= at and row['status'] != 'FINISHED'
         for row in payload['matches'])
+    # Local refresh signs with the Windows key. Recollect all roles if the previous cycle used Muse.
+    archives = getattr(base, 'accepted_season_archives', None)
+    if archives is not None and archives.cycle_verifier(cycle).key.public_bytes_raw() != base.verifier.key.public_bytes_raw():
+        refresh_schedule = True
     credentials = ['ODDSPAPI_API_KEY']
     if refresh_schedule:
         credentials.append('FOOTBALL_DATA_API_KEY')
@@ -168,7 +172,9 @@ def _candidate(base, fixture, pool, at):
     candidates = []
     for cycle in cycles:
         try:
-            records, payload = _read_cycle(cycle, base.verifier, at)
+            verifier = (accepted_archives.cycle_verifier(cycle)
+                        if retained is not None and cycle == retained.cycle else base.verifier)
+            records, payload = _read_cycle(cycle, verifier, at)
         except (OSError, ValueError, KeyError, sqlite3.Error):
             raise SourceArchiveError('SOURCE_CAPTURE_PROOF_UNTRUSTED') from None
         if not payload.get('matches') or payload['matches'][0]['season']['id'] != fixture.season_id:

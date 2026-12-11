@@ -74,6 +74,17 @@ class TransportVerifier:
         roots = Path(ca_bundle_path).read_bytes()
         self.roots = Store(x509.load_pem_x509_certificates(roots))
 
+    def with_public_key(self, pem):
+        from copy import copy
+        from cryptography.hazmat.primitives import serialization
+        from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
+        key = serialization.load_pem_public_key(pem)
+        if not isinstance(key, Ed25519PublicKey):
+            raise ValueError('UNEXPECTED_COLLECTOR_KEY')
+        verifier = copy(self)
+        verifier.key = key
+        return verifier
+
     def verify_signature(self, envelope, kind):
         data = envelope['payload']
         self.key.verify(base64.b64decode(envelope['signature'], validate=True), canonical(data))

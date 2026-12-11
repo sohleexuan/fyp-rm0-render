@@ -150,8 +150,12 @@ def restore_archive_fixture(strict, fixture, directory):
              and receipt['release_schedule_export_sha256'] == release_export['export_sha256']
              and sorted(eligible) == receipt['selected_provider_match_ids']
              and sorted(future) == receipt['future_prior_date_ids'], 'STRICT_PREPARATION_RECEIPT_MISMATCH')
+    verifier = original.verifier
+    archives = getattr(original, 'accepted_season_archives', None)
+    if location == 'receipt' and archives is not None:
+        verifier = archives.cycle_verifier(cycle)
     source = CollectedHistorySource(cycle, history_directory=directory / 'history',
         freshness_policy=directory / 'policy', accepted_schedules=directory / 'accepted-schedules.json',
-        completion_archive=original.completion_archive, verifier=original.verifier)
+        completion_archive=original.completion_archive, verifier=verifier)
     source.release_schedules = original.accepted_schedules
     return StrictFixtureSelection(source, cutoff)

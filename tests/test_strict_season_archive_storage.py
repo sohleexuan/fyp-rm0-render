@@ -82,6 +82,62 @@ def test_real_archive_concurrent_import_and_cold_postgres_restore(releases, pg_d
     assert cold.status() == final.status
 
 
+def test_second_collector_end_to_end(releases, pg_database, tmp_path):
+    """Exercise the real upload route, database and cold restore with a test-only second key."""
+    import hashlib
+    import time
+    from cryptography.hazmat.primitives import serialization
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+    from fyp_replay_api.admin_strict_import import router, upload_statement
+    from fyp_replay_api.collect_authenticated_sources import admission, signed
+    from fyp_replay_api.season_collection_pool import ROLES
+    from fyp_replay_api.transport_proof import canonical, load_proof
+
+    baseline, _, _, cycle = releases
+    second = Ed25519PrivateKey.generate()
+    public = second.public_key().public_bytes(serialization.Encoding.PEM, serialization.PublicFormat.SubjectPublicKeyInfo)
+    service = StrictSeasonArchives(baseline, pg_database, tmp_path/'warm', additional_public_key=public)
+    original = pack(cycle)
+    def package(roles):
+        data = BytesIO()
+        with ZipFile(BytesIO(original)) as src, ZipFile(data, 'w', ZIP_DEFLATED) as dest:
+            for name in src.namelist():
+                raw = src.read(name)
+                if name.endswith('/proof.json') and name.split('/')[1] in roles:
+                    proof = load_proof(cycle, name.split('/')[1])
+                    observation = signed(second, proof['observation']['payload'])
+                    raw = canonical(admission(observation, second))
+                dest.writestr(name, raw)
+        return data.getvalue()
+
+    app = FastAPI()
+    app.include_router(router)
+    app.state.season_archives = service
+    def upload(client, raw):
+        stamp = str(int(time.time()))
+        digest = hashlib.sha256(raw).hexdigest()
+        return client.post('/api/v1/admin/strict-collections/collector', content=raw, headers={
+            'Content-Type': 'application/zip', 'X-FYP-Observed-At': stamp,
+            'X-FYP-Package-Sha256': digest, 'X-FYP-Collector-Signature': second.sign(upload_statement(stamp, digest)).hex()})
+
+    with TestClient(app) as client:
+        for raw in (original, package(ROLES[:-1])):
+            rejected = upload(client, raw)
+            assert rejected.status_code == 409 and rejected.json()['error'] == 'SOURCE_CAPTURE_PROOF_UNTRUSTED'
+        assert service.status()['source'] == 'release'
+        raw = package(ROLES)
+        accepted = upload(client, raw)
+        assert accepted.status_code == 200, accepted.text
+        assert accepted.json()['source'] == 'postgres' and accepted.json()['already_accepted'] is False
+        assert upload(client, raw).json()['already_accepted'] is True
+    cold = StrictSeasonArchives(baseline, pg_database, tmp_path/'cold', additional_public_key=public)
+    restored = cold.current()
+    assert restored.status['archive_sha256'] == accepted.json()['archive_sha256']
+    assert cold.cycle_verifier(restored.cycle).key.public_bytes_raw() == second.public_key().public_bytes_raw()
+
+
 @pytest.mark.parametrize('delta', [-1, 0, 1])
 def test_normal_schedule_uses_newer_observation_for_release_or_import(releases, pg_database, tmp_path, delta):
     baseline, _, _, _ = releases

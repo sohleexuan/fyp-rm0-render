@@ -139,8 +139,13 @@ python cloud_src/pack_strict_collection.py <collection-directory> <output.zip>
 In the administrator dashboard, open **Signed season collection**, select
 the ZIP, then choose **Import signed collection**. Check the returned
 completed-match count, SHA-256 and **PostgreSQL** source. Repeating an
-accepted import returns its existing receipt. The collector public key
-already trusted by the release must verify all four captured sources.
+accepted import returns its existing receipt. Render trusts the release's mounted
+Windows public key and the deployment-owned `cloud_src/muse-collector-public.pem`
+for incoming season archives. The original release still uses its pinned Windows key.
+The collector endpoint binds the upload signature and all four observation and
+admission proofs to the same key. Cold restore verifies the stored evidence again.
+Muse's Ed25519 public key has SHA-256 fingerprint (DER SubjectPublicKeyInfo)
+`c5e14c6676870b5b331d039e05a5e2a40d7ad110732e4c01034d8eee2e19f52c`.
 
 ### Prepare another scheduled fixture
 

@@ -452,7 +452,9 @@ def create_app():
         from cloud_strict_bundle import BUNDLE_SHA256_ENV
         season_archives = None
         if all(isinstance(selection.source, CollectedHistorySource) for selection in strict.selections.values()):
-            season_archives = StrictSeasonArchives(strict, history_store.database, state_directory / 'accepted-seasons')
+            season_archives = StrictSeasonArchives(
+                strict, history_store.database, state_directory / 'accepted-seasons',
+                additional_public_key=Path(__file__).with_name('muse-collector-public.pem').read_bytes())
             app.state.season_archives = season_archives
             for selection in strict.selections.values():
                 selection.source.accepted_season_archives = season_archives

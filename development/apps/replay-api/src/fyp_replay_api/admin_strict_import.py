@@ -51,14 +51,18 @@ async def collector_import(request: Request):
     if (not re.fullmatch(r'[0-9]{10}', stamp) or abs(time.time() - int(stamp)) > 300
             or not re.fullmatch(r'[a-f0-9]{64}', digest) or not re.fullmatch(r'[a-f0-9]{128}', signature)):
         raise HTTPException(403)
-    try:
-        service.base.verifier.key.verify(bytes.fromhex(signature), upload_statement(stamp, digest))
-    except InvalidSignature:
-        raise HTTPException(403) from None
-    return await _import(request, service, digest=digest)
+    statement = upload_statement(stamp, digest)
+    signature_bytes = bytes.fromhex(signature)
+    for verifier in service.verifiers:
+        try:
+            verifier.key.verify(signature_bytes, statement)
+        except InvalidSignature:
+            continue
+        return await _import(request, service, digest=digest, verifier=verifier)
+    raise HTTPException(403)
 
 
-async def _import(request, service, digest=None):
+async def _import(request, service, digest=None, verifier=None):
     lengths = request.headers.getlist('content-length')
     if lengths:
         if len(lengths) != 1 or re.fullmatch(r'[0-9]{1,19}', lengths[0]) is None:
@@ -75,7 +79,7 @@ async def _import(request, service, digest=None):
     if digest is not None and hashlib.sha256(payload).hexdigest() != digest:
         raise HTTPException(400, 'INVALID_REQUEST')
     try:
-        receipt = await run_in_threadpool(service.import_archive, bytes(payload))
+        receipt = await run_in_threadpool(service.import_archive, bytes(payload), verifier=verifier)
         jobs = getattr(request.app.state, 'forecast_jobs', None)
         if jobs is not None and not receipt['already_accepted']:
             jobs.archive_accepted()

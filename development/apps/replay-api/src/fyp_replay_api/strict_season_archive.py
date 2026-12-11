@@ -15,7 +15,9 @@ from .development_history_db import HistoryError
 from .saved_shap_binding import strict_json
 from .season_collection_pool import ROLES, _read_cycle
 from .source_archive import SourceArchiveError, _canonical, _digest, _require, _utc
+from .transport_proof import load_proof
 from .upcoming import load_aliases, project
+from cryptography.exceptions import InvalidSignature
 
 
 LIMIT = 8 * 1024 * 1024
@@ -98,13 +100,16 @@ class Inventory:
 
 
 class StrictSeasonArchives:
-    def __init__(self, strict, database, cache):
+    def __init__(self, strict, database, cache, *, additional_public_key=None):
         self.database = database
         self.cache = Path(cache)
         self.lock = Lock()
         self.cached = None
         sources = {s.source.cycle: s.source for s in strict.selections.values()}
         self.base = max(sources.values(), key=lambda source: source.season_capture()[1])
+        self.verifiers = (self.base.verifier,)
+        if additional_public_key is not None:
+            self.verifiers += (self.base.verifier.with_public_key(additional_public_key),)
         self.original, _ = _accepted(self.base.history_directory)
         self.season_id = self.original['fixture']['season_id']
         self.release = None
@@ -122,11 +127,23 @@ class StrictSeasonArchives:
             self.release = self._inventory(self.base.cycle, packets, payload, completed)
         return self.release
 
-    def _verify(self, raw, directory):
+    def cycle_verifier(self, directory):
+        # Pick one server-enrolled signer for the entire cycle, including after a cold restore.
+        proof = load_proof(directory, 'season_fixtures')
+        _require(proof is not None, 'SOURCE_CAPTURE_PROOF_MISSING')
+        for verifier in self.verifiers:
+            try:
+                verifier.verify_signature(proof['observation'], 'https-observation-v1')
+                return verifier
+            except InvalidSignature:
+                continue
+        raise SourceArchiveError('SOURCE_CAPTURE_PROOF_UNTRUSTED')
+
+    def _verify(self, raw, directory, verifier=None):
         try:
             _unpack(raw, directory)
             now = datetime.now(timezone.utc)
-            packets, payload = _read_cycle(directory, self.base.verifier, now)
+            packets, payload = _read_cycle(directory, verifier or self.cycle_verifier(directory), now)
             rows = payload['matches']
             _require(rows and all(r['season']['id'] == self.season_id for r in rows), 'STRICT_ARCHIVE_SEASON_MISMATCH')
             fixtures, _ = project(payload, load_aliases())
@@ -206,9 +223,9 @@ class StrictSeasonArchives:
     def status(self):
         return self.current().status.copy()
 
-    def import_archive(self, raw):
+    def import_archive(self, raw, *, verifier=None):
         with TemporaryDirectory() as tmp:
-            incoming = self._verify(raw, Path(tmp))
+            incoming = self._verify(raw, Path(tmp), verifier)
             with self.database.connect() as db:
                 db.execute('SELECT pg_advisory_xact_lock(hashtext(%s))', ('fyp_strict_collection:'+str(self.season_id),))
                 exists, = db.execute('SELECT to_regclass(%s)', (TABLE,)).fetchone()
