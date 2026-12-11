@@ -4,6 +4,7 @@ from collections import Counter, defaultdict
 from concurrent.futures import ThreadPoolExecutor
 from decimal import Decimal, InvalidOperation
 import json
+from typing import NamedTuple
 import unicodedata
 
 from matchmind_sources import FPL, _read
@@ -59,6 +60,34 @@ PER_90 = {
 RECONCILED_COUNT_FIELDS = ('total_shots', 'shots_on_target', 'accurate_crosses')
 FPL_COUNTS = ('goals_scored', 'assists', 'yellow_cards', 'red_cards', 'clean_sheets', 'penalties_saved')
 FPL_DECIMALS = ('expected_goals', 'expected_assists')
+
+class GoalAccreditation(NamedTuple):
+    id: str
+    match: str
+    provider_id: int
+    fpl_id: int
+    kickoff: str
+    week: int
+    # FPL ID: (snapshot name, final fixture goals if changed, final fixture assists)
+    players: dict[str, tuple[str, int | None, int]]
+
+
+GOAL_ACCREDITATIONS = (
+    # Leeds' 34th-minute goal and assist were reassigned after FPL closed the gameweek.
+    # https://www.premierleague.com/en/news/4720022/calvert-lewin-awarded-second-goal-after-leeds-appeal
+    GoalAccreditation('4720022', '26-27-prem-leeds-united-vs-newcastle-united',
+                      560579, 40, '2026-09-14T19:00:00Z', 4, {
+                          '346': ('Dominic Calvert-Lewin', 2, 0),
+                          '330': ('Jayden Bogle', 0, 0),
+                          '332': ('James Justin', 0, 1),
+                      }),
+    # Opta's match log credits Williams-Barnett with one assist against Ipswich.
+    # https://theanalyst.com/players/8148/luca-williams-barnett/stats
+    GoalAccreditation('4764153', '26-27-prem-tottenham-hotspur-vs-ipswich-town',
+                      560648, 110, '2026-11-21T15:00:00Z', 11, {
+                          '601': ('Luca Williams-Barnett', None, 1),
+                      }),
+)
 
 
 def _norm(name):
@@ -201,6 +230,64 @@ def _season_totals(rows, fpl, position):
     return stats
 
 
+def _apply_fixture_accreditation(snapshot, source, ruling):
+    fixture = source.official_fixtures[ruling.match]
+    if fixture['id'] != ruling.fpl_id or fixture['kickoff_time'] != ruling.kickoff:
+        raise ValueError(f'Unexpected fixture for goal accreditation: {ruling.match}')
+
+    fpl = {}
+    if any(goals is not None for _, goals, _ in ruling.players.values()):
+        fpl = {str(player['id']): player for player in source.fpl_event(ruling.week)['elements']}
+    csv = {row['player_id']: row for row in source.csv(ruling.week, 'playermatchstats')
+           if row['match_id'] == ruling.match}
+    updates = []
+    for player_id, (name, goals, assists) in ruling.players.items():
+        rows = [row for row in snapshot['players'] if row['name'] == name]
+        if len(rows) != 1 or player_id not in csv:
+            raise ValueError(f'Incomplete fixture statistics for goal accreditation: {name}')
+        try:
+            credited_assists = Decimal(csv[player_id]['assists'])
+        except InvalidOperation as error:
+            raise ValueError(f'Invalid fixture assists for goal accreditation: {name}') from error
+        if credited_assists not in (0, 1):
+            raise ValueError(f'Unexpected fixture assists for goal accreditation: {name}')
+
+        stats = rows[0]['stats'].copy()
+        if goals is not None:
+            events = [entry for entry in fpl.get(player_id, {}).get('explain', ())
+                      if entry['fixture'] == ruling.fpl_id]
+            if len(events) != 1:
+                raise ValueError(f'Missing fixture goals for goal accreditation: {name}')
+            credited_goals = sum(stat['value'] for stat in events[0]['stats'] if stat['identifier'] == 'goals_scored')
+            stats['goals'] += goals - credited_goals
+            if stats['minutes'] >= 900 and stats['goals']:
+                stats['frequency'] = stats['minutes'] / stats['goals']
+            else:
+                stats.pop('frequency', None)
+        if 'assists' in stats:
+            stats['assists'] += assists - int(credited_assists)
+            stats['combined'] = stats['goals'] + stats['assists']
+        if stats['goals'] < 0 or stats.get('assists', 0) < 0:
+            raise ValueError(f'Invalid season total after goal accreditation: {name}')
+        updates.append((rows[0], stats))
+
+    for row, stats in updates:
+        row['stats'] = stats
+
+
+def apply_goal_accreditations(snapshot, source):
+    if source.season != '2026/27':
+        return snapshot
+    applied = list(snapshot.get('goal_accreditations', ()))
+    for ruling in GOAL_ACCREDITATIONS:
+        if ruling.id not in applied and ruling.match in source.official_fixtures:
+            _apply_fixture_accreditation(snapshot, source, ruling)
+            applied.append(ruling.id)
+    if applied:
+        snapshot['goal_accreditations'] = applied
+    return snapshot
+
+
 def build_player_snapshot(source, player_leaders):
     clubs = {row['code']: CLUB_IDS.get(row['name'], row['name'].lower().replace(' ', '_'))
              for row in source.csv(None, 'teams')}
@@ -254,4 +341,5 @@ def build_player_snapshot(source, player_leaders):
         players.append(dict(name=names[player_id], club=clubs[player['team_code']], position=position,
                             stats=_season_totals(rows, fpl[player_id], position)))
     players.sort(key=lambda player: (player['name'], player['club']))
-    return dict(matchweek=source.round, through=max(dates), fixture_count=len(played_matches), players=players)
+    snapshot = dict(matchweek=source.round, through=max(dates), fixture_count=len(played_matches), players=players)
+    return apply_goal_accreditations(snapshot, source)
