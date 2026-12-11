@@ -1,0 +1,64 @@
+.stats-page .season-bar { justify-content: flex-start; gap: 18px; }
+.stats-page nav { display: flex; }
+.stats-page nav a { padding: 9px 14px; font-weight: 650; color: var(--forest); text-decoration: none; }
+.stats-page nav a:hover { text-decoration: underline; }
+.stats-page nav a[aria-current] { background: var(--accent); }
+.stats-page .season-bar nav { border: 1px solid var(--forest); border-radius: 5px; overflow: hidden; }
+.stats-layout { display: grid; grid-template-columns: minmax(145px, 20%) minmax(0, 1fr); gap: 22px; border-top: 1px solid var(--line); padding-top: 20px; }
+.stats-layout nav { flex-direction: column; align-self: start; gap: 4px; }
+.stats-layout nav a { border-radius: 4px; }
+.stats-layout h2 { margin: 0 0 12px; }
+.stats-layout tbody th { text-align: left; }
+.stats-layout tbody td { vertical-align: middle; }
+.stats-layout tbody .ranking-minutes { color:var(--muted); white-space:nowrap; }
+@media (max-width: 660px) {
+  .stats-layout { grid-template-columns: minmax(0, 1fr); gap: 14px; }
+  .stats-layout nav { flex-direction: row; flex-wrap: wrap; }
+  .stats-page nav a { padding: 9px; }
+  .stats-page table { min-width: 0; }
+  .stats-page th, .stats-page td { padding: 6px 4px; font-size: .77rem; }
+  .stats-page tbody img { width: 21px; height: 21px; }
+  .stats-page tbody a { gap: 5px; text-align: left; }
+}
+.stats-layout { grid-template-columns: minmax(215px,25%) minmax(0,1fr); gap:28px; }
+.metric-menu { border-right:1px solid var(--line); padding-right:14px; }
+.metric-menu > div { border-bottom:1px solid var(--line); padding-bottom:6px; }
+.metric-menu button { width:100%; display:flex; align-items:center; justify-content:space-between; gap:6px; background:none; border:0; padding:11px 6px; color:var(--forest); font:bold 1.05rem var(--headline); text-align:left; }
+.metric-menu button span { font:normal 1rem sans-serif; }
+.metric-menu .metric-options a { display:block; padding:8px 10px; font-size:.89rem; font-weight:500; }
+.metric-menu .metric-options a[aria-current] { font-weight:700; }
+.metric-options .metric-group + .metric-group { border-top:1px solid var(--line); margin-top:6px; }
+.metric-group-heading { margin:9px 10px 2px; color:var(--muted); font-size:.78rem; font-weight:650; }
+.stats-filters { display:grid; gap:10px; margin:0 0 18px; }
+.stats-empty-action { display:inline-flex; align-items:center; min-height:44px; text-decoration:none; }
+.stats-empty-action:hover { text-decoration:underline; }
+.stats-filter-row { display:grid; grid-template-columns:5.25rem minmax(0,1fr); align-items:start; gap:8px; }
+.stats-filter-label { align-self:start; padding-block:11px; font-size:.88rem; font-weight:650; }
+.stats-filter-options { display:flex; flex-wrap:wrap; gap:6px; }
+.stats-filter-options a { display:grid; place-items:center; min-height:44px; padding:7px 11px; border:1px solid var(--line); border-radius:5px; background:var(--paper); color:var(--forest); font-size:.85rem; font-weight:600; text-align:center; text-decoration:none; }
+.stats-filter-options a:hover { text-decoration:underline; }
+.stats-filter-options a[aria-current] { border-color:var(--forest); background:var(--accent); }
+.stats-measure-options { flex-wrap:nowrap; }
+.stats-measure-options a { min-width:0; overflow-wrap:anywhere; }
+.mobile-club { display:none; }
+@media(max-width:660px) {
+  .stats-layout { grid-template-columns:minmax(0,1fr); gap:16px; }
+  .stats-filter-row { grid-template-columns:minmax(0,1fr); gap:5px; }
+  .stats-filter-label { padding:0; }
+  .stats-layout .metric-menu { position:relative; padding:0; border:0; gap:6px; }
+  .metric-menu > div { padding:0; border:none; }
+  .metric-menu button { font:600 .81rem Inter,sans-serif; border:1px solid var(--line); border-radius:5px; padding:9px 8px; gap:4px; }
+  .metric-menu .current-category button { background:var(--accent); border-color:var(--accent); }
+  .metric-menu button[aria-expanded=true] { box-shadow:inset 0 0 0 1px var(--forest); }
+  .metric-menu .metric-options { position:absolute; inset:calc(100% + 5px) 0 auto; z-index:3; border:1px solid var(--line); border-radius:6px; background:var(--paper); padding:6px; box-shadow:0 6px 18px #12392022; max-height:min(60vh, 28rem); overflow-y:auto; }
+  .metric-menu .metric-options a { padding:12px; }
+  .player-ranking .club-column { display:none; }
+  .stats-page .table-region .player-ranking thead th:nth-child(2) { width:60%; }
+  .stats-page .table-region .player-ranking-per90 thead th:nth-child(2) { width:45%; }
+  .stats-page .table-region .player-ranking-per90 thead .ranking-minutes { width:18%; }
+  .stats-page .table-region .player-ranking tbody th { font-size:1rem; font-weight:650; padding:10px 4px; line-height:1.3; }
+  .mobile-club { display:block; margin-top:4px; }
+  .stats-page .player-ranking tbody .mobile-club a { display:inline-flex; font-size:.78rem; font-weight:400; color:var(--muted); min-height:21px; gap:6px; }
+  .player-ranking td:last-child strong { font-size:1rem; }
+}
+.metric-menu .current-category button[aria-expanded=false] { background:var(--accent); border-radius:5px; }

@@ -1,0 +1,20 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="theme-color" content="#073f2c" />
+    <script>
+      try {
+        const theme = localStorage.getItem('matchmind.theme');
+        if (theme === 'light' || theme === 'dark') document.documentElement.dataset.theme = theme;
+      } catch { /* Use the system theme when storage is unavailable. */ }
+    </script>
+    <link rel="icon" type="image/svg+xml" href="/matchmind.svg" />
+    <title>MatchMind | Premier League fixtures and results</title>
+  </head>
+  <body>
+    <div id="root"></div>
+    <script type="module" src="/src/main.tsx"></script>
+  </body>
+</html>

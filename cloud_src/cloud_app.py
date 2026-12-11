@@ -15,7 +15,7 @@ import time
 
 from fastapi import APIRouter, Depends, FastAPI, HTTPException, Request, Response
 from fastapi.exceptions import RequestValidationError
-from fastapi.responses import JSONResponse
+from fastapi.responses import FileResponse, JSONResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from starlette.concurrency import run_in_threadpool
 from starlette.exceptions import HTTPException as StarletteHTTPException
@@ -356,6 +356,50 @@ class HistoricalReplayRouter:
         return await self.app(scope, receive, send)
 
 
+def mount_frontend(app):
+    legacy_directory = Path(os.environ.get(
+        'FYP_CLOUD_WEB_DIST', str(DEVELOPMENT / 'apps/replay-web/dist')
+    ))
+    if not legacy_directory.is_absolute() or not (legacy_directory / 'index.html').is_file():
+        raise ValueError('CLOUD_COMPILED_FRONTEND_REQUIRED')
+    matchmind_dist = os.environ.get('FYP_MATCHMIND_WEB_DIST')
+    if not matchmind_dist:
+        app.mount('/', StaticFiles(directory=legacy_directory, html=True), name='compiled-frontend')
+        return
+
+    directory = Path(matchmind_dist)
+    index = directory / 'index.html'
+    if not directory.is_absolute() or not index.is_file():
+        raise ValueError('MATCHMIND_COMPILED_FRONTEND_REQUIRED')
+
+    @app.api_route('/', methods=['GET', 'HEAD'], include_in_schema=False)
+    def home(request: Request):
+        if len(request.query_params) == 1:
+            view = request.query_params.get('view')
+            if view in ('league', 'upcoming'):
+                return RedirectResponse('/')
+            if view == 'replay':
+                return RedirectResponse('/replay')
+            if view in {'admin', 'development-history', 'forecast-evaluation',
+                        'saved-predictions', 'public-forecast-evaluation'}:
+                return RedirectResponse(f'/legacy/?view={view}')
+        return FileResponse(index, media_type='text/html')
+
+    def matchmind_page():
+        return FileResponse(index, media_type='text/html')
+
+    for path in ('/table', '/stats', '/performance', '/performance/importance', '/replay'):
+        app.add_api_route(path, matchmind_page, methods=['GET', 'HEAD'], include_in_schema=False)
+
+    @app.api_route('/admin', methods=['GET', 'HEAD'], include_in_schema=False)
+    @app.api_route('/admin/{page:path}', methods=['GET', 'HEAD'], include_in_schema=False)
+    def admin_page():
+        return RedirectResponse('/legacy/?view=admin')
+
+    app.mount('/legacy', StaticFiles(directory=legacy_directory, html=True), name='legacy-frontend')
+    app.mount('/', StaticFiles(directory=directory), name='matchmind-static')
+
+
 def create_app():
     """Create the HTTPS host using real retained models and the original services."""
     from fyp_replay_api.admin_calibration import CalibrationService, router as calibration_router
@@ -525,8 +569,10 @@ def create_app():
 
     from fyp_replay_api.league import router as league_router
     from fyp_replay_api.forecast_jobs import ForecastJobs, router as jobs_router
+    from matchmind_matchdays import router as matchmind_matchdays_router
     app.include_router(league_router)
     app.include_router(jobs_router)
+    app.include_router(matchmind_matchdays_router)
     app.state.forecast_jobs = ForecastJobs(preview,preparation,history,app.state.public_predictions,
         enabled=strict is not None and not local_isolated and os.getenv(
             'FYP_AUTO_FORECAST','1' if os.getenv('RENDER_EXTERNAL_URL') else '0')=='1')
@@ -552,10 +598,5 @@ def create_app():
     def health():
         return {'status': 'ok'}
 
-    web_directory = Path(os.environ.get(
-        'FYP_CLOUD_WEB_DIST', str(DEVELOPMENT / 'apps/replay-web/dist')
-    ))
-    if not web_directory.is_absolute() or not (web_directory / 'index.html').is_file():
-        raise ValueError('CLOUD_COMPILED_FRONTEND_REQUIRED')
-    app.mount('/', StaticFiles(directory=web_directory, html=True), name='compiled-frontend')
+    mount_frontend(app)
     return app
