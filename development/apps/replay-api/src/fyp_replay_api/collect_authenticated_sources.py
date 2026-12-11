@@ -68,15 +68,20 @@ def dpapi(raw, protect):
         ctypes.windll.kernel32.LocalFree(ctypes.c_void_p(dest.ptr))
 
 
-def observer(authority):
+def observer(authority, *, private_key_file=None):
     authority.mkdir(parents=True, exist_ok=True)
-    private = authority / 'observer-private.dpapi'
     public = authority / 'observer-public.pem'
-    if private.exists():
-        key = Ed25519PrivateKey.from_private_bytes(dpapi(private.read_bytes(), False))
+    if private_key_file is not None:
+        key = serialization.load_pem_private_key(private_key_file.read_bytes(), password=None)
+        if not isinstance(key, Ed25519PrivateKey):
+            raise ValueError('UNEXPECTED_COLLECTOR_KEY')
     else:
-        key = Ed25519PrivateKey.generate()
-        exclusive(private, dpapi(key.private_bytes_raw(), True))
+        private = authority / 'observer-private.dpapi'
+        if private.exists():
+            key = Ed25519PrivateKey.from_private_bytes(dpapi(private.read_bytes(), False))
+        else:
+            key = Ed25519PrivateKey.generate()
+            exclusive(private, dpapi(key.private_bytes_raw(), True))
     pem = key.public_key().public_bytes(serialization.Encoding.PEM, serialization.PublicFormat.SubjectPublicKeyInfo)
     if not public.exists():
         exclusive(public, pem)
@@ -106,7 +111,7 @@ def import_proof(original, authority, destination):
 
 def secret(name):
     value = os.environ.get(name)
-    if not value:
+    if not value and os.name == 'nt':
         import winreg
         with winreg.OpenKey(winreg.HKEY_CURRENT_USER, 'Environment') as registry:
             value = winreg.QueryValueEx(registry, name)[0]
@@ -195,9 +200,10 @@ def observe(role, filters=None, *, on_provider_request=None):
     return capture, raw, observation
 
 
-def collect(cycle, role, authority, *, fixture_id=None, as_of=None, on_provider_request=None):
+def collect(cycle, role, authority, *, fixture_id=None, as_of=None, on_provider_request=None,
+            private_key_file=None):
     directory = _directory(cycle, role)
-    key = observer(authority)
+    key = observer(authority) if private_key_file is None else observer(authority, private_key_file=private_key_file)
     verifier = TransportVerifier(authority/'observer-public.pem')
     filters = (requested_filters(cycle, role, fixture_id, verifier) if as_of is None
                else requested_filters(cycle, role, fixture_id, verifier, as_of=as_of))

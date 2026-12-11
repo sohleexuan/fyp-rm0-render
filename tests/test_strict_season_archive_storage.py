@@ -82,8 +82,9 @@ def test_real_archive_concurrent_import_and_cold_postgres_restore(releases, pg_d
     assert cold.status() == final.status
 
 
-def test_second_collector_end_to_end(releases, pg_database, tmp_path):
-    """Exercise the real upload route, database and cold restore with a test-only second key."""
+@pytest.mark.parametrize('relay', [False, True], ids=['same-signer', 'independent-capture-signer'])
+def test_second_collector_end_to_end(releases, pg_database, tmp_path, relay):
+    """Exercise upload, proof verification and cold restore with test-only keys."""
     import hashlib
     import time
     from cryptography.hazmat.primitives import serialization
@@ -96,34 +97,49 @@ def test_second_collector_end_to_end(releases, pg_database, tmp_path):
     from fyp_replay_api.transport_proof import canonical, load_proof
 
     baseline, _, _, cycle = releases
-    second = Ed25519PrivateKey.generate()
-    public = second.public_key().public_bytes(serialization.Encoding.PEM, serialization.PublicFormat.SubjectPublicKeyInfo)
-    service = StrictSeasonArchives(baseline, pg_database, tmp_path/'warm', additional_public_key=public)
+    muse = Ed25519PrivateKey.generate()
+    capture_key = Ed25519PrivateKey.generate() if relay else muse
+    def public(key):
+        return key.public_key().public_bytes(serialization.Encoding.PEM, serialization.PublicFormat.SubjectPublicKeyInfo)
+    keys = dict(additional_public_key=public(muse), muse_capture_public_key=public(capture_key) if relay else None)
+    service = StrictSeasonArchives(baseline, pg_database, tmp_path/'warm', **keys)
     original = pack(cycle)
-    def package(roles):
+    def package(roles, signer=capture_key, *, wrong_peer=False):
         data = BytesIO()
         with ZipFile(BytesIO(original)) as src, ZipFile(data, 'w', ZIP_DEFLATED) as dest:
             for name in src.namelist():
                 raw = src.read(name)
                 if name.endswith('/proof.json') and name.split('/')[1] in roles:
                     proof = load_proof(cycle, name.split('/')[1])
-                    observation = signed(second, proof['observation']['payload'])
-                    raw = canonical(admission(observation, second))
+                    payload = proof['observation']['payload']
+                    if wrong_peer and name.split('/')[1] == 'season_fixtures':
+                        csv_peer = load_proof(cycle, 'season_results_csv')['observation']['payload']
+                        payload = dict(payload, peer_chain_der_b64=csv_peer['peer_chain_der_b64'])
+                    observation = signed(signer, payload)
+                    raw = canonical(admission(observation, signer))
                 dest.writestr(name, raw)
         return data.getvalue()
 
     app = FastAPI()
     app.include_router(router)
     app.state.season_archives = service
-    def upload(client, raw):
+    def upload(client, raw, uploader=muse):
         stamp = str(int(time.time()))
         digest = hashlib.sha256(raw).hexdigest()
         return client.post('/api/v1/admin/strict-collections/collector', content=raw, headers={
             'Content-Type': 'application/zip', 'X-FYP-Observed-At': stamp,
-            'X-FYP-Package-Sha256': digest, 'X-FYP-Collector-Signature': second.sign(upload_statement(stamp, digest)).hex()})
+            'X-FYP-Package-Sha256': digest, 'X-FYP-Collector-Signature': uploader.sign(upload_statement(stamp, digest)).hex()})
 
     with TestClient(app) as client:
-        for raw in (original, package(ROLES[:-1])):
+        rejected_packages = [original, package(ROLES[:-1]), package(ROLES, wrong_peer=True)]
+        if relay:
+            rejected_packages.append(package(ROLES, muse))
+            assert upload(client, package(ROLES), capture_key).status_code == 403
+            assert service.upload_verifiers[0] == (service.base.verifier, service.base.verifier)
+            with pytest.raises(ValueError, match='MUSE_CAPTURE_KEY_MUST_BE_DISTINCT'):
+                StrictSeasonArchives(baseline, pg_database, tmp_path/'invalid',
+                                     additional_public_key=public(muse), muse_capture_public_key=public(muse))
+        for raw in rejected_packages:
             rejected = upload(client, raw)
             assert rejected.status_code == 409 and rejected.json()['error'] == 'SOURCE_CAPTURE_PROOF_UNTRUSTED'
         assert service.status()['source'] == 'release'
@@ -132,10 +148,10 @@ def test_second_collector_end_to_end(releases, pg_database, tmp_path):
         assert accepted.status_code == 200, accepted.text
         assert accepted.json()['source'] == 'postgres' and accepted.json()['already_accepted'] is False
         assert upload(client, raw).json()['already_accepted'] is True
-    cold = StrictSeasonArchives(baseline, pg_database, tmp_path/'cold', additional_public_key=public)
+    cold = StrictSeasonArchives(baseline, pg_database, tmp_path/'cold', **keys)
     restored = cold.current()
     assert restored.status['archive_sha256'] == accepted.json()['archive_sha256']
-    assert cold.cycle_verifier(restored.cycle).key.public_bytes_raw() == second.public_key().public_bytes_raw()
+    assert cold.cycle_verifier(restored.cycle).key.public_bytes_raw() == capture_key.public_key().public_bytes_raw()
 
 
 @pytest.mark.parametrize('delta', [-1, 0, 1])

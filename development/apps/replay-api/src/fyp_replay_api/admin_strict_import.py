@@ -53,9 +53,9 @@ async def collector_import(request: Request):
         raise HTTPException(403)
     statement = upload_statement(stamp, digest)
     signature_bytes = bytes.fromhex(signature)
-    for verifier in service.verifiers:
+    for uploader, verifier in service.upload_verifiers:
         try:
-            verifier.key.verify(signature_bytes, statement)
+            uploader.key.verify(signature_bytes, statement)
         except InvalidSignature:
             continue
         return await _import(request, service, digest=digest, verifier=verifier)

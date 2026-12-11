@@ -66,8 +66,9 @@ def test_enrolled_collector_import_checks_signature_body_and_time():
     def accept(raw, *, verifier):
         calls.append((raw, verifier.key.public_bytes_raw()))
         return {'already_accepted': len(calls) > 1}
+    verifiers = [SimpleNamespace(key=k.public_key()) for k in (key, second_key)]
     app.state.season_archives = SimpleNamespace(
-        verifiers=[SimpleNamespace(key=k.public_key()) for k in (key, second_key)], import_archive=accept)
+        upload_verifiers=[(verifier, verifier) for verifier in verifiers], import_archive=accept)
     app.state.forecast_jobs = SimpleNamespace(archive_accepted=lambda: wakes.append(True))
     url = '/api/v1/admin/strict-collections/collector'
     raw = b'collection'

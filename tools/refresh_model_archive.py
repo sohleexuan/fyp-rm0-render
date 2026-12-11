@@ -1,4 +1,4 @@
-"""Refresh the EPL model archive from the enrolled Windows collector."""
+"""Collect an EPL model archive for signed relay or direct Windows upload."""
 import argparse
 from datetime import datetime, timedelta, timezone
 import hashlib
@@ -81,13 +81,20 @@ def collect_role(cycle, role, authority, **kwargs):
             time.sleep(error.delay)
 
 
-def refresh(directory, report):
-    authority = collector.authority_dir()
-    if not all((authority / n).is_file() for n in ('observer-private.dpapi', 'observer-public.pem')):
-        raise ValueError('Existing enrolled collector required')
+def refresh(directory, report, *, collect_only=False, collector_key_file=None):
+    collect_options = {}
+    if collector_key_file is not None:
+        if not collect_only:
+            raise ValueError('PORTABLE_COLLECTOR_REQUIRES_COLLECT_ONLY')
+        authority = directory / 'authority'
+        collect_options['private_key_file'] = collector_key_file
+    else:
+        authority = collector.authority_dir()
+        if not all((authority / n).is_file() for n in ('observer-private.dpapi', 'observer-public.pem')):
+            raise ValueError('Existing enrolled collector required')
     cycle = directory / 'cycle'
     for role in ('season_fixtures', 'season_results_csv'):
-        collect_role(cycle, role, authority)
+        collect_role(cycle, role, authority, **collect_options)
     _, raw = read_capture(cycle, 'season_fixtures')
     schedule = json.loads(raw)
     _, csv_bytes = read_capture(cycle, 'season_results_csv')
@@ -113,9 +120,12 @@ def refresh(directory, report):
                         missing_csv_match_ids=missing)
         (cycle/'results-coverage.json').write_text(json.dumps(coverage, sort_keys=True), encoding='utf-8')
     for role in ('historical_completions', 'coverage_gap'):
-        collect_role(cycle, role, authority, fixture_id=match_id, as_of=now)
+        collect_role(cycle, role, authority, fixture_id=match_id, as_of=now, **collect_options)
     package = directory / 'signed.zip'
     pack_collection(cycle, package)
+    if collect_only:
+        report.update(state='collected', package_sha256=hashlib.sha256(package.read_bytes()).hexdigest())
+        return
     # Establish the anonymous baseline before waking the worker with an upload.
     baseline = []
     for mid, when in window.items():
@@ -138,14 +148,25 @@ def refresh(directory, report):
 
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--output', type=Path, default=Path(os.environ['LOCALAPPDATA']) / 'epl-fyp-live' / 'collections')
+    parser.add_argument('--output', type=Path)
+    parser.add_argument('--collect-only', action='store_true', help='Create the signed ZIP and skip production upload.')
+    parser.add_argument('--collector-key-file', type=Path,
+                        help='Ed25519 private PEM supplied by the trusted runner. Requires --collect-only.')
     args = parser.parse_args()
+    if args.collector_key_file is not None and not args.collect_only:
+        parser.error('--collector-key-file requires --collect-only')
+    output = args.output
+    if output is None:
+        local_app_data = os.environ.get('LOCALAPPDATA')
+        if not local_app_data:
+            parser.error('--output is required when LOCALAPPDATA is unavailable')
+        output = Path(local_app_data) / 'epl-fyp-live' / 'collections'
     started = datetime.now(timezone.utc)
-    directory = args.output / (started.strftime('%Y%m%dT%H%M%SZ-') + uuid4().hex[:8])
+    directory = output / (started.strftime('%Y%m%dT%H%M%SZ-') + uuid4().hex[:8])
     directory.mkdir(parents=True)
     report = dict(started_at_utc=started.isoformat())
     try:
-        refresh(directory, report)
+        refresh(directory, report, collect_only=args.collect_only, collector_key_file=args.collector_key_file)
     except Exception as error:
         # Network exceptions can include a query credential. Only retain safe diagnostics.
         code = getattr(error, 'code', None)

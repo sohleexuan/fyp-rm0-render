@@ -106,7 +106,7 @@ def _refresh(cycle, records, payload, fixture, base, pool, at, *, refresh_schedu
     refresh_schedule = refresh_schedule or any(
         _utc(row['utcDate']) < boundary and _utc(row['utcDate']) <= at and row['status'] != 'FINISHED'
         for row in payload['matches'])
-    # Local refresh signs with the Windows key. Recollect all roles if the previous cycle used Muse.
+    # Recollect every role before switching from a different capture signer to Windows.
     archives = getattr(base, 'accepted_season_archives', None)
     if archives is not None and archives.cycle_verifier(cycle).key.public_bytes_raw() != base.verifier.key.public_bytes_raw():
         refresh_schedule = True

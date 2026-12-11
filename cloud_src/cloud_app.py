@@ -452,9 +452,16 @@ def create_app():
         from cloud_strict_bundle import BUNDLE_SHA256_ENV
         season_archives = None
         if all(isinstance(selection.source, CollectedHistorySource) for selection in strict.selections.values()):
+            muse_capture_file = os.environ.get('FYP_STRICT_MUSE_CAPTURE_PUBLIC_KEY_FILE')
+            muse_capture_path = (Path(muse_capture_file) if muse_capture_file
+                                 else Path(__file__).with_name('muse-capture-public.pem'))
+            if not muse_capture_path.is_absolute():
+                raise ValueError('MUSE_CAPTURE_PUBLIC_KEY_PATH_MUST_BE_ABSOLUTE')
+            muse_capture_key = muse_capture_path.read_bytes() if muse_capture_file or muse_capture_path.is_file() else None
             season_archives = StrictSeasonArchives(
                 strict, history_store.database, state_directory / 'accepted-seasons',
-                additional_public_key=Path(__file__).with_name('muse-collector-public.pem').read_bytes())
+                additional_public_key=Path(__file__).with_name('muse-collector-public.pem').read_bytes(),
+                muse_capture_public_key=muse_capture_key)
             app.state.season_archives = season_archives
             for selection in strict.selections.values():
                 selection.source.accepted_season_archives = season_archives

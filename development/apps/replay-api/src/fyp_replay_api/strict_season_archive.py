@@ -100,16 +100,28 @@ class Inventory:
 
 
 class StrictSeasonArchives:
-    def __init__(self, strict, database, cache, *, additional_public_key=None):
+    def __init__(self, strict, database, cache, *, additional_public_key=None, muse_capture_public_key=None):
         self.database = database
         self.cache = Path(cache)
         self.lock = Lock()
         self.cached = None
         sources = {s.source.cycle: s.source for s in strict.selections.values()}
         self.base = max(sources.values(), key=lambda source: source.season_capture()[1])
+        self.upload_verifiers = ((self.base.verifier, self.base.verifier),)
         self.verifiers = (self.base.verifier,)
+        if muse_capture_public_key is not None and additional_public_key is None:
+            raise ValueError('MUSE_UPLOAD_KEY_REQUIRED')
         if additional_public_key is not None:
-            self.verifiers += (self.base.verifier.with_public_key(additional_public_key),)
+            muse = self.base.verifier.with_public_key(additional_public_key)
+            capture = muse
+            self.verifiers += (muse,)
+            if muse_capture_public_key is not None:
+                capture = self.base.verifier.with_public_key(muse_capture_public_key)
+                keys = {key.key.public_bytes_raw() for key in (self.base.verifier, muse, capture)}
+                if len(keys) != 3:
+                    raise ValueError('MUSE_CAPTURE_KEY_MUST_BE_DISTINCT')
+                self.verifiers += (capture,)
+            self.upload_verifiers += ((muse, capture),)
         self.original, _ = _accepted(self.base.history_directory)
         self.season_id = self.original['fixture']['season_id']
         self.release = None

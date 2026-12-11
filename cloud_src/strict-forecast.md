@@ -142,10 +142,36 @@ completed-match count, SHA-256 and **PostgreSQL** source. Repeating an
 accepted import returns its existing receipt. Render trusts the release's mounted
 Windows public key and the deployment-owned `cloud_src/muse-collector-public.pem`
 for incoming season archives. The original release still uses its pinned Windows key.
-The collector endpoint binds the upload signature and all four observation and
-admission proofs to the same key. Cold restore verifies the stored evidence again.
+By default the collector endpoint binds the upload signature and all four
+observation and admission proofs to the same key. Cold restore verifies the
+stored evidence again.
 Muse's Ed25519 public key has SHA-256 fingerprint (DER SubjectPublicKeyInfo)
 `c5e14c6676870b5b331d039e05a5e2a40d7ad110732e4c01034d8eee2e19f52c`.
+
+#### Muse uploads with an independent collector
+
+Run the collector in a private environment that can verify the providers' public
+TLS certificates on the same connections used to obtain the responses. Use
+Python 3.12 with the cloud requirements and keep both provider API keys and a
+dedicated Ed25519 private PEM in the runner's secret storage.
+
+```sh
+python -B tools/refresh_model_archive.py --collect-only \
+  --collector-key-file /path/to/collector-private.pem --output /path/to/private-output
+```
+
+Configure Render with the corresponding public PEM in the deployment-owned
+`cloud_src/muse-capture-public.pem` or at the absolute path in
+`FYP_STRICT_MUSE_CAPTURE_PUBLIC_KEY_FILE`. The capture key, Muse's upload key
+and Windows's key must be distinct. Keep the configured public key available
+for restoring collections that were already accepted under that key.
+
+After the collector reports `collected`, transfer `signed.zip` to Muse via a
+private channel. Muse computes the upload digest for that ZIP and signs the
+existing collector request with its upload key. Render uses the independent
+collector key to verify all four proofs and checks their public TLS chains.
+Verify the returned `archive_sha256`, `already_accepted` and receipt before
+switching the daily schedule.
 
 ### Prepare another scheduled fixture
 
