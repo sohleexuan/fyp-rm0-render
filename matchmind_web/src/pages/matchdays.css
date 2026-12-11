@@ -89,12 +89,6 @@
   .detail-score { gap: 6px; }
   .daily-scores li { grid-template-columns: 32px minmax(0,1fr); }
 }
-@media (max-width: 450px) {
-  .score-row { --fixture-reading-width: 3rem; grid-template-columns: minmax(0,1fr) var(--fixture-reading-width) minmax(0,1fr) 21px 7px; gap: 5px; padding: 6px 4px; }
-  .score-row .score-club { gap: 4px; font-size: .83rem; }
-  .score-row .score-club img { width: 19px; height: 24px; }
-  .score-row .score-num { font-size: 1.08rem; line-height: 1; }
-}
 .calendar-grid [aria-current="date"] { outline: 1px solid var(--forest); outline-offset: -1px; border-radius: 4px; }
 .match-forecast { margin: 26px 0; border-top: 2px solid var(--forest); padding-top: 16px; }
 .match-forecast header { display: flex; flex-wrap: wrap; gap: 8px 14px; align-items: center; margin-bottom: 12px; }
@@ -199,3 +193,75 @@
 .market-bars .leading-outcome small { display:block; margin-top:2px; color:var(--forest); font-size:.72rem; font-weight:650; }
 .market-bars li:not(.leading-outcome) .probability-track span { background:#718578; }
 .scoreline-strip p { width:100%; margin:0; color:var(--muted); font-size:.8rem; }
+
+@media (max-width: 450px) {
+  .day-switch {
+    grid-template-columns: minmax(max-content, 1fr) minmax(0, 1.7fr) minmax(max-content, 1fr);
+  }
+  .day-switch :is(a, button) {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-height: 34px;
+    white-space: nowrap;
+  }
+  .browser-grid .score-tools form { order: 1; flex: 1 0 100%; padding: 0; border: 0; }
+  .browser-grid .favourite-filter { margin-inline-start: auto; }
+  .team-results .score-tools form { flex: 1 0 100%; }
+  .team-results .favourite-filter { margin-inline-start: auto; }
+
+  .score-row, .team-results .score-row {
+    grid-template-columns: minmax(0, 1fr) 3rem minmax(0, 1fr) 8px;
+    gap: 0 4px;
+    align-content: center;
+    padding: 7px 4px;
+  }
+  .score-row .score-club {
+    grid-row: 1 / span 2;
+    gap: 4px;
+    font: 650 clamp(.75rem, 3.3vw, .84rem)/1.22 Inter, "Segoe UI", sans-serif;
+  }
+  .score-row .score-club strong, .detail-score .score-club strong { font-weight: 650; }
+  .score-row .score-club img { width: 18px; height: 22px; }
+  .score-row .home-club { grid-column: 1; }
+  .score-row .score-club:not(.home-club) { grid-column: 3; }
+  .score-row .score-num { grid-area: 1 / 2; font: 700 1rem/1.18 Inter, "Segoe UI", sans-serif; }
+  .score-row .full-time {
+    grid-area: 2 / 2;
+    border: 0;
+    color: var(--muted);
+    font: 650 .625rem/1.15 Inter, "Segoe UI", sans-serif;
+  }
+  .score-row .score-chevron { grid-area: 1 / 4 / span 2; }
+
+  .team-results .daily-scores li { grid-template-columns: 32px minmax(0, 1fr); }
+  .team-results .result-day {
+    grid-area: 1 / 2;
+    padding: 8px 4px 0;
+    border: 0;
+    text-align: start;
+  }
+  .team-results .fixture-star { grid-area: 2 / 1; }
+  .team-results .score-row { grid-area: 2 / 2; }
+
+  .score-card { padding-inline: 4px; }
+  .detail-score { gap: 4px; }
+  .detail-score .score-club { font: 700 .95rem/1.22 Inter, "Segoe UI", sans-serif; }
+  .detail-score .score-club strong { font-size: inherit; }
+  .detail-score img { width: 26px; height: 26px; }
+  .detail-score > :is(strong, .detail-kickoff) { font-size: 1.45rem; }
+  .detail-kickoff { padding-inline: 4px; }
+}
+@media (max-width: 360px) {
+  .score-row, .team-results .score-row {
+    grid-template-columns: minmax(0, 1fr) 2.75rem minmax(0, 1fr);
+    column-gap: 3px;
+    padding-inline: 2px;
+  }
+  .daily-scores li, .team-results .daily-scores li { grid-template-columns: 28px minmax(0, 1fr); }
+  .score-row .score-club { gap: 3px; font-size: .75rem; letter-spacing: -.02em; }
+  .score-row .score-club img { width: 15px; height: 20px; }
+  .score-row .score-chevron { display: none; }
+  .detail-score .score-club { gap: 4px; font-size: .81rem; }
+  .detail-score img { width: 23px; height: 23px; }
+}

@@ -1,6 +1,7 @@
 
 :root {
   color-scheme: light dark;
+  scrollbar-gutter: stable;
   font-family: Inter, "Segoe UI", sans-serif;
   color: light-dark(#172721, #edf2ee);
   background: light-dark(#faf9f4, #111a16);

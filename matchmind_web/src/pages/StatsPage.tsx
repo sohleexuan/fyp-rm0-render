@@ -1,7 +1,7 @@
 import { clubName, playerName } from '../footballNames';
 import { language, tr, locale } from '../i18n';
 import { useEffect, useState } from 'react';
-import { crestUrl } from '../components/Club';
+import { crestUrl, shortClubName } from '../components/Club';
 import { tableUrl } from '../tableUrl';
 import type { Season } from './StandingsPage';
 import './stats.css';
@@ -311,6 +311,10 @@ export function StatsPage() {
     : basis === 'per-game' ? unit + ' / game'
     : per90 ? unit + ' / 90' : unit;
   const appearancesLabel = attendance ? 'Home matches' : 'Matches played';
+  const unitSuffix = physicalUnits[metric] ? ' (' + physicalUnits[metric] + ')' : '';
+  const compactValueLabel = showMinutes ? 'Per 90'
+    : basis === 'per-game' || metric === 'final_third' || metric === 'points_rate' ? 'Per match'
+    : basis === 'total' ? 'Season total' : valueLabel;
   const missingSource = ['speed','distance','sprints','team_distance'].includes(metric) ? 'Player tracking data'
     : ['possession','passes','long_balls','crosses','key_passes'].includes(metric) ? 'Passing and possession data'
     : ['saves','blocks','interceptions','clearances','tackles'].includes(metric) ? 'Defensive event data'
@@ -359,20 +363,34 @@ export function StatsPage() {
       <thead><tr>
         <th scope="col">{tr("Rank")}</th>{!teams && <th scope="col">{tr("Player")}</th>}
         <th scope="col" className="club-column">{tr("Club")}</th>
-        {showMinutes && <th scope="col" className="ranking-minutes">{tr('Minutes played')}</th>}
-        <th scope="col">{tr(valueLabel)}{physicalUnits[metric] && <> ({physicalUnits[metric]})</>}</th>
-        {teams && !valuation && <th scope="col">{tr(appearancesLabel)}</th>}
+        {showMinutes && <th scope="col" className="ranking-minutes" aria-label={tr('Minutes played')}>
+          <span className="ranking-label-wide">{tr('Minutes played')}</span>
+          <span className="ranking-label-compact">{tr('Minutes')}</span>
+        </th>}
+        <th scope="col" className={attendance && basis === 'total' ? 'ranking-value ranking-value-wide' : 'ranking-value'} aria-label={tr(valueLabel) + unitSuffix}>
+          <span className="ranking-label-wide">{tr(valueLabel)}{unitSuffix}</span>
+          <span className="ranking-label-compact">{tr(compactValueLabel)}{unitSuffix}</span>
+        </th>
+        {teams && !valuation && <th scope="col" className="ranking-appearances" aria-label={tr(appearancesLabel)} title={tr(appearancesLabel)}>
+          <span className="ranking-label-wide">{tr(appearancesLabel)}</span>
+          <span className="ranking-label-compact">{tr('P')}</span>
+        </th>}
       </tr></thead>
       <tbody>{ranked.map((r,i) => {
         if (!i || r.value !== ranked[i-1].value) rank = i+1;
-        const clubLink = <a href={tableUrl(season,r.club)}>
-          <img src={crestUrl(r.club)} alt=""/>{clubName(data.clubs[r.club].name)}</a>;
+        const name = data.clubs[r.club].name;
+        const clubLink = <a href={tableUrl(season,r.club)} aria-label={clubName(name)}>
+          <img src={crestUrl(r.club)} alt=""/>
+          <span className="ranking-label-wide">{clubName(name)}</span>
+          <span className="ranking-label-compact">{shortClubName(r.club, name)}</span>
+        </a>;
         return <tr key={r.name + r.club}><td>{rank}</td>{!teams && <th scope="row">{playerName(r.name)}<span className="mobile-club">{clubLink}</span></th>}
           <td className="club-column">{clubLink}</td>
           {showMinutes && <td className="ranking-minutes">{r.minutes?.toLocaleString(locale()) ?? '—'}</td>}
-          <td><strong>{
+          <td className="ranking-value"><strong>{
             valuation ? new Intl.NumberFormat(locale(), {style:'currency', currency:'EUR', notation:'compact', maximumFractionDigits:2}).format(r.value)
-            : attendance ? Math.round(r.value).toLocaleString(locale()) : fraction ? r.value.toFixed(2) : r.value}</strong></td>{teams && !valuation && <td>{r.games}</td>}</tr>;
+            : attendance ? Math.round(r.value).toLocaleString(locale()) : fraction ? r.value.toFixed(2) : r.value}</strong></td>
+          {teams && !valuation && <td className="ranking-appearances">{r.games}</td>}</tr>;
       })}</tbody></table></div>
       <p className="club-dateline">{lineBreak ? <a href="https://www.fotmob.com/leagues/47/stats/season/27110/players/lbp_total/premier-league">FotMob · {tr('Season leaderboard')}</a>
         : attendance ? <a href="https://github.com/dcaribou/transfermarkt-datasets">Transfermarkt · {tr(basis === 'total' ? 'Reported attendance across home matches' : 'Reported attendance per home match')}</a>

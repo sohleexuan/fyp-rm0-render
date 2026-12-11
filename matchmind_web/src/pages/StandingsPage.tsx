@@ -105,7 +105,9 @@ export function StandingsPage() {
       </div>
       <span>{tr("Results through")} {date(data.through)}</span>
     </div>
-    <div className="table-region season-ranking" role="region" aria-label={tr("Season standings")} tabIndex={0}><table>
+    <div className="table-region season-ranking" role="region" aria-label={tr("Season standings")} tabIndex={0}>
+      <p className="standings-scroll-hint" aria-hidden="true">↔ {tr("Swipe for more")}</p>
+      <table>
       <thead><tr>{['Pos','Club','P','W','D','L','GF','GA','GD','Pts'].map(v => <th scope="col" key={v}>{tr(v)}</th>)}</tr></thead>
       <tbody>{rows.map((r,i) => <tr key={r.id}><td>{i+1}</td><th scope="row"><a href={tableUrl(season,r.id,venue)}>
         <img src={crestUrl(r.id)} alt=""/>{clubName(r.name)}</a></th>{[r.played,r.won,r.drawn,r.lost,r.gf,r.ga,r.gd,r.pts].map((v,j) => <td key={j}>{v}</td>)}</tr>)}</tbody>

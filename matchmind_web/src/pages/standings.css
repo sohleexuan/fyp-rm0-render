@@ -20,6 +20,7 @@
 .standings-page tbody a:hover { text-decoration: underline; }
 .standings-page tbody img { width: 28px; height: 28px; flex: none; object-fit: contain; }
 .season-ranking th:not(:nth-child(2)), .season-ranking td { white-space: nowrap; }
+.standings-scroll-hint { display: none; }
 .club-heading { display: flex; align-items: center; gap: 16px; margin: 28px 0; }
 .club-heading img { width: 72px; height: 72px; flex: none; object-fit: contain; }
 .club-heading .scorebook-title { margin: 0; overflow-wrap: anywhere; }
@@ -33,11 +34,52 @@ a.club-match:hover { background: var(--wash); }
 .standings-page details { margin-top: 24px; }
 .standings-page summary { cursor: pointer; color: var(--forest); font-weight: bold; }
 @media (max-width: 590px) {
-  .season-ranking table { min-width: 440px; }
+  .standings-page .standings-controls { width: 100%; gap: 10px; }
+  .standings-venues { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); width: 100%; }
+  .standings-page .season-ranking table {
+    min-width: 374px;
+    table-layout: fixed;
+    border-collapse: separate;
+    border-spacing: 0;
+  }
+  .season-ranking {
+    --standing-position-width: 28px;
+    container: standings / inline-size;
+  }
+  .season-ranking thead th:first-child { width: var(--standing-position-width); }
+  .season-ranking thead th:nth-child(2) { width: clamp(128px, 32vw, 170px); }
+  .season-ranking thead th:last-child { width: 34px; }
   .season-ranking :is(th, td) { padding-inline: 5px; font-size: .82rem; }
   .season-ranking tbody a { gap: 6px; overflow-wrap: anywhere; }
   .season-ranking tbody img { width: 22px; height: 22px; }
   .club-heading { gap: 12px; }
   .club-heading img { width: 48px; height: 48px; }
   .club-record { gap: 16px; }
+}
+@container standings (width < 374px) {
+  .standings-scroll-hint {
+    display: block;
+    position: sticky;
+    inset-inline-start: 0;
+    margin: 0;
+    padding: 4px 8px;
+    color: var(--muted);
+    text-align: end;
+    font-size: .75rem;
+  }
+  .season-ranking tr > :is(:first-child, :nth-child(2), :last-child) {
+    position: sticky;
+    z-index: 1;
+    background: var(--paper);
+  }
+  .season-ranking thead tr > :is(:first-child, :nth-child(2), :last-child) { background: var(--wash); }
+  .season-ranking tr > :first-child { inset-inline-start: 0; }
+  .season-ranking tr > :nth-child(2) {
+    inset-inline-start: var(--standing-position-width);
+    box-shadow: 1px 0 var(--line);
+  }
+  .season-ranking tr > :last-child {
+    inset-inline-end: 0;
+    box-shadow: -1px 0 var(--line);
+  }
 }
