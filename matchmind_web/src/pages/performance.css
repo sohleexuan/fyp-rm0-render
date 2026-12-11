@@ -1,12 +1,14 @@
 .performance-filters { display: grid; grid-template-columns: repeat(3,minmax(0,1fr)); gap: 16px; margin: 26px 0; }
-.performance-filters label, .performance-filters > div { display: grid; gap: 7px; font-weight: 650; }
+.performance-filters label, .performance-filters > div { display: grid; grid-template-columns: minmax(0, 1fr); min-width: 0; gap: 7px; font-weight: 650; }
 .performance-filters select, .target-select select, .performance-filters > div span { padding: 10px; border: 1px solid var(--line); border-radius: 4px; background: var(--paper); font-weight: normal; }
-.performance-record { justify-content: space-between; padding-right: 12%; }
+.performance-filters select { width: 100%; min-width: 0; }
+.target-select select { max-width: 100%; }
+.performance-page .performance-record { justify-content: space-between; padding-right: 12%; }
 .performance-record dd { font-size: clamp(2rem, 5vw, 3rem); }
 .performance-page .table-region { max-width: 700px; }
 .performance-page table { min-width: 0; }
 .performance-page table th:first-child { text-align:left; }
-.performance-page table th:nth-child(2) { text-align:center; }
+.performance-page table :is(th, td):not(:first-child) { text-align: center; }
 .importance-bars { list-style: none; padding: 16px 0; margin: 12px 0; border-block: 1px solid var(--line); }
 .importance-bars li { display: grid; grid-template-columns: minmax(180px, 37%) 1fr 4em; gap: 14px; align-items: center; padding: 9px 0; }
 .importance-track { display: block; }
@@ -15,7 +17,7 @@
 .performance-page > .back-link { display:inline-block; margin-bottom: 16px; }
 @media (max-width: 670px) {
   .performance-filters { grid-template-columns: 1fr; gap: 10px; }
-  .performance-record { padding-right: 0; }
+  .performance-page .performance-record { padding-right: 0; }
   .importance-bars li { grid-template-columns: 1fr auto; gap: 5px 10px; }
   .importance-bars li > :first-child { grid-column: 1 / -1; }
 }
