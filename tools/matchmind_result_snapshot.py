@@ -37,8 +37,8 @@ def _results(source, previous, provider_schedule):
     if (previous['season'] != source.season or len(provider_clubs) != 20
             or set(provider_clubs.values()) != previous['clubs'].keys()
             or source.round < previous['matchweek']
-            or set(source.fixtures_by_round) != set(range(1, source.round + 1))):
-        raise ValueError('The source does not cover the published season and rounds')
+            or source.round != max(source.fixtures_by_round, default=0)):
+        raise ValueError('The source does not cover the published season and latest gameweek')
     inventory = _provider_fixtures(provider_schedule, provider_clubs, source.season)
     results = {}
     for week, fixtures in source.fixtures_by_round.items():
@@ -125,6 +125,7 @@ def build_result_snapshot(
     if cutoff < previous['through']:
         raise ValueError('The new results precede the published cutoff')
     matches = {**previous, 'through': cutoff, 'matchweek': source.round,
-               'source_revision': source.revision, 'fixtures': results}
+               'source_revision': source.revision, 'fixture_count': len(results), 'fixtures': results}
     current = _table(tables[source.season], matches['clubs'], results, cutoff, source.round)
+    current['fixture_count'] = len(results)
     return matches, {**tables, source.season: current}

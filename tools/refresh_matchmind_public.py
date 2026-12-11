@@ -28,9 +28,17 @@ def validate(matches, tables, players):
         raise ValueError('The three public pages have different cutoffs')
 
     appearances = Counter()
+    fixture_ids = set()
     for fixture in matches['fixtures']:
+        fixture_id = fixture['provider_match_id']
+        if fixture_id in fixture_ids:
+            raise ValueError(f'Duplicate published fixture ID: {fixture_id}')
+        fixture_ids.add(fixture_id)
         appearances[fixture['home_team_id'], 'home'] += 1
         appearances[fixture['away_team_id'], 'away'] += 1
+    counts = tuple(snapshot.get('fixture_count') for snapshot in (matches, season, players))
+    if counts != (None, None, None) and counts != (len(fixture_ids),) * 3:
+        raise ValueError('The three public pages cover different numbers of fixtures')
     if len(matches['clubs']) != 20 or matches['clubs'].keys() != season['clubs'].keys():
         raise ValueError('Matches and standings do not cover the same 20 clubs')
     for club, row in season['clubs'].items():
@@ -46,15 +54,17 @@ def validate(matches, tables, players):
 def main():
     previous, tables, players = read(MATCHES), read(TABLES), read(PLAYERS)
     validate(previous, tables, players)
-    source = discover(previous['matchweek'], season=previous['season'])
+    source = discover(previous)
     if source is None:
-        print(f"Kept gameweek {previous['matchweek']}: no newer complete, verified round.")
+        print(f"Kept {len(previous['fixtures'])} matches: no additional verified match with player stats.")
         return
 
     matches, tables = build_result_snapshot(source, previous, tables, read(PROVIDER_SCHEDULE))
     players = build_player_snapshot(source, read(PUBLIC / 'player-leaders.json'))
-    tables[matches['season']]['matchweek'] = players['matchweek'] = matches['matchweek']
     validate(matches, tables, players)
+    added = len(matches['fixtures']) - len(previous['fixtures'])
+    if added <= 0:
+        raise ValueError('The refresh must include an additional verified fixture')
 
     # Encode all three payloads before updating the checkout. The workflow only
     # publishes them together after a successful validation and Git commit.
@@ -63,8 +73,10 @@ def main():
                for path, value in outputs.items()}
     for path, document in encoded.items():
         path.write_bytes(document.encode('utf-8'))
-    print(f"Prepared gameweek {source.round}: {len(matches['fixtures'])} scores, "
+    print(f"Prepared {added} new matches. Total: {len(matches['fixtures'])} scores, "
           f"{len(matches['clubs'])} clubs, {len(players['players'])} players, cutoff {matches['through']}.")
+    if source.pending_count:
+        print(f'{source.pending_count} other finished matches are waiting for verified player stats.')
 
 
 if __name__ == '__main__':

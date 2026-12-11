@@ -2,7 +2,11 @@
 
 from collections import Counter, defaultdict
 from concurrent.futures import ThreadPoolExecutor
+from decimal import Decimal, InvalidOperation
+import json
 import unicodedata
+
+from matchmind_sources import FPL, _read
 
 
 ARCHIVE_NAMES = {
@@ -53,6 +57,8 @@ PER_90 = {
     'conceded90': 'goals_conceded', 'claims90': 'high_claim', 'sweeps90': 'sweeper_actions',
 }
 RECONCILED_COUNT_FIELDS = ('total_shots', 'shots_on_target', 'accurate_crosses')
+FPL_COUNTS = ('goals_scored', 'assists', 'yellow_cards', 'red_cards', 'clean_sheets', 'penalties_saved')
+FPL_DECIMALS = ('expected_goals', 'expected_assists')
 
 
 def _norm(name):
@@ -88,6 +94,68 @@ def _player_names(roster, player_leaders):
             (historical[_norm(name)] for name in candidates if _norm(name) in historical), candidates[0],
         )
     return names
+
+
+def _fpl_values(stats):
+    values = {}
+    for field in (*FPL_COUNTS, *FPL_DECIMALS):
+        try:
+            value = Decimal(str(stats[field]))
+        except (InvalidOperation, KeyError) as error:
+            raise ValueError(f'Invalid FPL player statistic: {field}') from error
+        if not value.is_finite() or value < 0 or (field in FPL_COUNTS and value % 1):
+            raise ValueError(f'Invalid FPL player statistic: {field}')
+        values[field] = value
+    return values
+
+
+def _split_fpl_history(item):
+    player_id, fixtures = item
+    if not player_id.isascii() or not player_id.isdigit():
+        raise ValueError('Invalid FPL player ID')
+    payload = json.loads(_read(f'{FPL}/element-summary/{player_id}/'))
+    rows = [row for row in payload['history'] if row['fixture'] in fixtures]
+    if len(rows) != len(fixtures) or {row['fixture'] for row in rows} != fixtures:
+        raise ValueError(f'FPL match history is incomplete for player {player_id}')
+    totals = Counter()
+    for row in rows:
+        totals.update(_fpl_values(row))
+    return player_id, totals
+
+
+def _official_totals(source, expected):
+    totals = defaultdict(Counter)
+    split = defaultdict(set)
+    for week, fixtures in expected.items():
+        seen_players = set()
+        pending = {(fixture, player) for fixture, players in fixtures.items() for player in players}
+        for player in source.fpl_event(week)['elements']:
+            player_id = str(player['id'])
+            # Explain can include a second fixture before it starts. Only a
+            # fixture with a credited event can contribute to the totals.
+            active = {entry['fixture'] for entry in player['explain']
+                      if any(stat['value'] for stat in entry['stats'])}
+            accepted = active & fixtures.keys()
+            if not accepted:
+                continue
+            if player_id in seen_players:
+                raise ValueError(f'Duplicate FPL player statistics in gameweek {week}: {player_id}')
+            seen_players.add(player_id)
+            pending.difference_update((fixture, player_id) for fixture in accepted)
+            if accepted == active:
+                totals[player_id].update(_fpl_values(player['stats']))
+            else:
+                # A partially accepted double gameweek needs fixture-level
+                # values instead of the sum at the event endpoint.
+                split[player_id].update(accepted)
+        if pending:
+            raise ValueError(f'Missing FPL fixture player statistics in gameweek {week}')
+
+    if split:
+        with ThreadPoolExecutor(max_workers=8) as pool:
+            for player_id, values in pool.map(_split_fpl_history, split.items()):
+                totals[player_id].update(values)
+    return totals
 
 
 def _season_totals(rows, fpl, position):
@@ -139,14 +207,15 @@ def build_player_snapshot(source, player_leaders):
     if len(clubs) != 20 or len(set(clubs.values())) != 20:
         raise ValueError('Unexpected Premier League club list')
     roster = {row['player_id']: row for row in source.csv(None, 'players')}
-    fpl = {row['id']: row for row in source.csv(source.round, 'playerstats', tournament=False)}
 
     dates = []
     played_matches = set()
     by_player = defaultdict(list)
+    expected = {}
     with ThreadPoolExecutor(max_workers=8) as pool:
-        appearances = pool.map(lambda week: source.csv(week, 'playermatchstats'), range(1, source.round + 1))
-        for week, rows in enumerate(appearances, 1):
+        weeks = sorted(source.fixtures_by_round)
+        appearances = pool.map(lambda week: source.csv(week, 'playermatchstats'), weeks)
+        for week, rows in zip(weeks, appearances, strict=True):
             fixtures = source.fixtures_by_round[week]
             if played_matches & fixtures.keys():
                 raise ValueError(f'Repeated Premier League fixtures in round {week}')
@@ -159,17 +228,24 @@ def build_player_snapshot(source, player_leaders):
                 match_id, player_id = row['match_id'], row['player_id']
                 if match_id not in fixtures or float(row['minutes_played'] or 0) <= 0:
                     continue
-                if (match_id, player_id) in seen or player_id not in roster or player_id not in fpl:
+                if (match_id, player_id) in seen or player_id not in roster:
                     raise ValueError(f'Unexpected appearance for {match_id} and player {player_id}')
                 seen.add((match_id, player_id))
                 by_match[match_id].append(row.copy())
             if by_match.keys() != fixtures.keys():
                 raise ValueError(f'Missing player stats for round {week}')
+            expected[week] = {
+                source.official_fixtures[match_id]['id']: {row['player_id'] for row in rows}
+                for match_id, rows in by_match.items()
+            }
+            if len(expected[week]) != len(by_match):
+                raise ValueError(f'Duplicate official FPL fixture ID in gameweek {week}')
             for match_id, players in by_match.items():
                 _reconcile_counts(fixtures[match_id], players)
                 for row in players:
                     by_player[row['player_id']].append(row)
 
+    fpl = _official_totals(source, expected)
     names = _player_names(roster, player_leaders)
     players = []
     for player_id, rows in by_player.items():
@@ -178,4 +254,4 @@ def build_player_snapshot(source, player_leaders):
         players.append(dict(name=names[player_id], club=clubs[player['team_code']], position=position,
                             stats=_season_totals(rows, fpl[player_id], position)))
     players.sort(key=lambda player: (player['name'], player['club']))
-    return dict(matchweek=source.round, through=max(dates), players=players)
+    return dict(matchweek=source.round, through=max(dates), fixture_count=len(played_matches), players=players)
